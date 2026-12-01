@@ -4,7 +4,7 @@ on:
   schedule:
     # Viernes a las 14:00 UTC = 15:00 CET (invierno) / 16:00 CEST (verano)
     - cron: "0 14 * * 5"
-  workflow_dispatch: # Permite lanzarlo manualmente con un clic para probarlo
+  workflow_dispatch:
 
 jobs:
   enviar-informe:
