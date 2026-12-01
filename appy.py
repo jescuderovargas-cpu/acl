@@ -940,7 +940,181 @@ if cfg["tipo"] == "visitas":
         st.caption(f"Mostrando {len(df_detalle_visitas):,} de {len(df):,} registros")
         st.dataframe(df_detalle_visitas, use_container_width=True, hide_index=True)
 
+# -----------------------------------------------------
+    # GENERADOR DE INFORME SEMANAL AUTOMÁTICO (EN LA APP)
+    # -----------------------------------------------------
+    st.divider()
+    with st.expander("Generar Informe Semanal de Técnicos", expanded=False):
+        if "Fecha" in df.columns and df["Fecha"].notna().any():
+            df_inf = df.dropna(subset=["Fecha"]).copy()
+            # Calculamos el lunes de inicio de cada semana para agrupar correctamente
+            df_inf["Inicio_Semana"] = df_inf["Fecha"].dt.to_period("W").apply(lambda r: r.start_time.normalize())
+            semanas_disp = sorted(df_inf["Inicio_Semana"].unique(), reverse=True)
 
+            opciones_sem = {
+                s: f"Semana del {s.strftime('%d/%m/%Y')} al {(s + pd.Timedelta(days=6)).strftime('%d/%m/%Y')}"
+                for s in semanas_disp
+            }
+
+            sem_sel = st.selectbox(
+                "Selecciona la semana del informe",
+                options=semanas_disp,
+                format_func=lambda s: opciones_sem[s],
+                index=0,
+                key="sel_semana_informe_tec",
+            )
+
+            df_sem_act = df_inf[df_inf["Inicio_Semana"] == sem_sel].copy()
+            sem_ant = sem_sel - pd.Timedelta(days=7)
+            df_sem_ant = df_inf[df_inf["Inicio_Semana"] == sem_ant].copy()
+
+            # 1. KPIs de la semana y comparativa
+            tot_vis_act = len(df_sem_act)
+            tot_vis_ant = len(df_sem_ant)
+            diff_vis = tot_vis_act - tot_vis_ant
+
+            agr_unicos_act = df_sem_act["Agricultor/a"].nunique() if "Agricultor/a" in df_sem_act.columns else 0
+            tec_activos = df_sem_act["Técnico/a"].nunique() if "Técnico/a" in df_sem_act.columns else 0
+
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Visitas semana", f"{tot_vis_act}", delta=f"{diff_vis:+d} vs sem. ant.")
+            m2.metric("Agricultores únicos", f"{agr_unicos_act}")
+            m3.metric("Técnicos activos", f"{tec_activos}")
+
+            # 2. Desglose por Técnico y por Cultivo
+            c_inf1, c_inf2 = st.columns(2)
+            with c_inf1:
+                st.markdown("**Visitas por Técnico/a**")
+                if "Técnico/a" in df_sem_act.columns and not df_sem_act.empty:
+                    tab_tec = (
+                        df_sem_act.groupby("Técnico/a", as_index=False)
+                        .agg(
+                            Visitas=("Fecha", "count"),
+                            Agricultores=("Agricultor/a", "nunique") if "Agricultor/a" in df_sem_act.columns else ("Fecha", "count"),
+                        )
+                        .sort_values("Visitas", ascending=False)
+                    )
+                    st.dataframe(tab_tec, use_container_width=True, hide_index=True)
+                else:
+                    tab_tec = pd.DataFrame()
+
+            with c_inf2:
+                st.markdown("**Visitas por Cultivo / Género**")
+                if "Género" in df_sem_act.columns and not df_sem_act.empty:
+                    tab_gen = (
+                        df_sem_act.groupby("Género", as_index=False)
+                        .agg(Visitas=("Fecha", "count"))
+                        .sort_values("Visitas", ascending=False)
+                    )
+                    st.dataframe(tab_gen, use_container_width=True, hide_index=True)
+                else:
+                    tab_gen = pd.DataFrame()
+
+            # 3. Alertas de Precio en la semana
+            tab_precios = pd.DataFrame()
+            if "Anotaciones" in df_sem_act.columns:
+                mask_precio = df_sem_act["Anotaciones"].astype(str).str.contains("preci", case=False, na=False)
+                cols_p = [c for c in ["Fecha", "Técnico/a", "Agricultor/a", "Género", "Anotaciones"] if c in df_sem_act.columns]
+                tab_precios = df_sem_act[mask_precio][cols_p].copy()
+                if "Fecha" in tab_precios.columns:
+                    tab_precios["Fecha"] = tab_precios["Fecha"].dt.strftime("%Y-%m-%d")
+
+            st.markdown(f"**Menciones a precios esta semana ({len(tab_precios)})**")
+            if not tab_precios.empty:
+                st.dataframe(tab_precios, use_container_width=True, hide_index=True)
+            else:
+                st.caption("Sin menciones a precios registradas en esta semana.")
+
+            # 4. Agricultores de la base con > 30 días sin visita hasta el cierre de esa semana
+            fecha_corte = sem_sel + pd.Timedelta(days=6)
+            df_hasta_corte = df_inf[df_inf["Fecha"] <= fecha_corte]
+            tab_retraso_30 = pd.DataFrame()
+            if "Agricultor/a" in df_hasta_corte.columns and not df_hasta_corte.empty:
+                ult_vis = (
+                    df_hasta_corte.groupby("Agricultor/a", as_index=False)
+                    .agg(
+                        Ultima_Visita=("Fecha", "max"),
+                        Tecnico=("Técnico/a", lambda s: s.dropna().iloc[-1] if "Técnico/a" in df_hasta_corte.columns and s.notna().any() else "-"),
+                    )
+                )
+                ult_vis["Días sin visita"] = (fecha_corte - ult_vis["Ultima_Visita"]).dt.days
+                ult_vis["Última visita"] = ult_vis["Ultima_Visita"].dt.strftime("%Y-%m-%d")
+                tab_retraso_30 = (
+                    ult_vis[ult_vis["Días sin visita"] > 30][["Agricultor/a", "Tecnico", "Última visita", "Días sin visita"]]
+                    .rename(columns={"Tecnico": "Técnico/a"})
+                    .sort_values("Días sin visita", ascending=False)
+                )
+
+            st.markdown(f"**Agricultores con más de 30 días sin visita ({len(tab_retraso_30)})**")
+            if not tab_retraso_30.empty:
+                st.dataframe(tab_retraso_30, use_container_width=True, hide_index=True)
+
+            # 5. Texto formateado listo para copiar/enviar por WhatsApp o Email + Descarga Excel
+            lineas_txt = [
+                f"*INFORME SEMANAL DE TÉCNICOS*",
+                f"Periodo: {opciones_sem[sem_sel]}",
+                f"",
+                f"• Total visitas: {tot_vis_act} ({diff_vis:+d} respecto a la semana anterior)",
+                f"• Agricultores únicos visitados: {agr_unicos_act}",
+                f"• Técnicos activos: {tec_activos}",
+                f"",
+                f"*DESGLOSE POR TÉCNICO:*",
+            ]
+            if not tab_tec.empty:
+                for _, r in tab_tec.iterrows():
+                    lineas_txt.append(f"- {r['Técnico/a']}: {r['Visitas']} visitas ({r['Agricultores']} agric.)")
+
+            lineas_txt.append("")
+            lineas_txt.append("*DESGLOSE POR CULTIVO:*")
+            if not tab_gen.empty:
+                for _, r in tab_gen.iterrows():
+                    lineas_txt.append(f"- {r['Género']}: {r['Visitas']} visitas")
+
+            lineas_txt.append("")
+            lineas_txt.append(f"*ALERTAS DE PRECIO ({len(tab_precios)}):*")
+            if not tab_precios.empty:
+                for _, r in tab_precios.iterrows():
+                    lineas_txt.append(f"- [{r.get('Fecha', '')}] {r.get('Agricultor/a', '')} ({r.get('Técnico/a', '')}): {r.get('Anotaciones', '')}")
+            else:
+                lineas_txt.append("- Sin menciones esta semana.")
+
+            lineas_txt.append("")
+            lineas_txt.append(f"*SEGUIMIENTO (>30 DÍAS SIN VISITA):* {len(tab_retraso_30)} agricultores.")
+
+            texto_informe = "\n".join(lineas_txt)
+
+            st.text_area(
+                "Resumen listo para copiar y pegar (WhatsApp / Email)",
+                value=texto_informe,
+                height=220,
+                key="txt_informe_semanal",
+            )
+
+            # Exportación multi-pestaña en Excel (.xlsx)
+            buf_inf_xlsx = io.BytesIO()
+            with pd.ExcelWriter(buf_inf_xlsx, engine="openpyxl") as writer:
+                pd.DataFrame({
+                    "Métrica": ["Periodo", "Total Visitas", "Variación vs Sem. Ant.", "Agricultores Únicos", "Técnicos Activos"],
+                    "Valor": [opciones_sem[sem_sel], tot_vis_act, diff_vis, agr_unicos_act, tec_activos]
+                }).to_excel(writer, index=False, sheet_name="Resumen")
+                if not tab_tec.empty:
+                    tab_tec.to_excel(writer, index=False, sheet_name="Por_Tecnico")
+                if not tab_gen.empty:
+                    tab_gen.to_excel(writer, index=False, sheet_name="Por_Cultivo")
+                if not tab_precios.empty:
+                    tab_precios.to_excel(writer, index=False, sheet_name="Alertas_Precio")
+                if not tab_retraso_30.empty:
+                    tab_retraso_30.to_excel(writer, index=False, sheet_name="Mas_30_Dias_Sin_Visita")
+            buf_inf_xlsx.seek(0)
+
+            st.download_button(
+                label="Descargar Informe Completo (Excel)",
+                data=buf_inf_xlsx.getvalue(),
+                file_name=f"Informe_Tecnicos_{sem_sel.strftime('%Y_%m_%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="dl_informe_semanal_xlsx",
+            )
 # ---------------------------------------------------------
 # 6. VISTA B: PRODUCCIÓN Y CONFECCIÓN (HOJA1)
 # ---------------------------------------------------------
