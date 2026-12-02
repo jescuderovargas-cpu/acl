@@ -302,47 +302,77 @@ def _resumir_produccion_semana(
     return salida, etiqueta_sem
 
 
-def _resumir_hoja_operativa(df: pd.DataFrame, max_filas: int = 20) -> pd.DataFrame:
-    """Agrupa las columnas numéricas por la primera columna de categoría detectada."""
-    if df is None or df.empty:
+def _resumir_previsiones_retraso(
+    df_prev: pd.DataFrame | None,
+    fecha_ref: pd.Timestamp,
+    max_filas: int = 30,
+) -> pd.DataFrame:
+    """
+    Devuelve únicamente los agricultores con más de 7 días sin previsión
+    a fecha de cierre de la semana analizada.
+    """
+    if df_prev is None or df_prev.empty:
         return pd.DataFrame()
 
-    work = df.copy()
-    cols_texto = [
-        c for c in work.columns
-        if _normalizar_nombre(c) in {
-            "genero", "cultivo", "familia", "producto", "variedad",
-            "tecnico", "tecnico/a", "agricultor", "agricultor/a", "finca", "invernadero", "semana"
-        }
-    ]
-    if not cols_texto:
-        for c in work.columns:
-            if _normalizar_nombre(c) not in {"fecha", "observaciones", "anotaciones", "notas", "comentarios"}:
-                if not pd.api.types.is_numeric_dtype(work[c]):
-                    cols_texto.append(c)
-                    break
+    work = df_prev.copy()
+    col_agr = _buscar_columna(
+        work,
+        ["Agricultor/a", "Agricultor", "AGRICULTOR", "Productor", "Cliente", "Nombre", "Socio"],
+    )
+    col_fecha = _buscar_columna(
+        work,
+        ["Fecha", "FECHA", "Fecha previsión", "Fecha prevision", "Ultima prevision", "Última previsión"],
+    )
 
-    cols_num = []
-    for c in work.columns:
-        if c in cols_texto or _normalizar_nombre(c) in {"fecha", "ano", "año", "semana"}:
-            continue
-        serie_num = _a_numero(work[c])
-        if serie_num.notna().sum() > 0 and serie_num.notna().sum() >= max(1, int(len(work) * 0.3)):
-            work[c] = serie_num
-            cols_num.append(c)
+    if not col_agr:
+        return pd.DataFrame()
 
-    if cols_texto and cols_num:
-        grp_col = cols_texto[0]
-        top_nums = cols_num[:3]
-        resumen = (
-            work.groupby(grp_col, as_index=False, dropna=False)[top_nums]
-            .sum(numeric_only=True)
-        )
-        for col in top_nums:
-            resumen[col] = resumen[col].round(2)
-        return resumen.sort_values(top_nums[0], ascending=False).head(max_filas)
+    work["_agricultor"] = work[col_agr].fillna("").astype(str).str.strip()
+    work = work[work["_agricultor"] != ""].copy()
+    if work.empty:
+        return pd.DataFrame()
 
-    return work[list(work.columns[:4])].head(max_filas)
+    if col_fecha:
+        work["_fecha_prev"] = pd.to_datetime(work[col_fecha], dayfirst=True, errors="coerce")
+        work = work.dropna(subset=["_fecha_prev"]).copy()
+    else:
+        col_sem = _buscar_columna(work, ["Semana", "SEMANA"])
+        if col_sem:
+            sem_num = pd.to_numeric(_a_numero(work[col_sem]), errors="coerce").dropna().astype(int)
+            anio = fecha_ref.year
+            work = work.loc[sem_num.index].copy()
+            work["_fecha_prev"] = pd.to_datetime(
+                [f"{anio}-W{max(1, min(52, s)):02d}-1" for s in sem_num],
+                format="%G-W%V-%u",
+                errors="coerce",
+            )
+            work = work.dropna(subset=["_fecha_prev"]).copy()
+        else:
+            return pd.DataFrame()
+
+    if work.empty:
+        return pd.DataFrame()
+
+    work = work[work["_fecha_prev"] <= fecha_ref].copy()
+    if work.empty:
+        return pd.DataFrame()
+
+    ult = (
+        work.groupby("_agricultor", as_index=False, dropna=False)
+        .agg(Ultima_Prev=("_fecha_prev", "max"))
+    )
+    ult["Días sin previsión"] = (fecha_ref.normalize() - ult["Ultima_Prev"].dt.normalize()).dt.days
+    ult["Última previsión"] = ult["Ultima_Prev"].dt.strftime("%Y-%m-%d")
+
+    retraso = (
+        ult[ult["Días sin previsión"] > 7][
+            ["_agricultor", "Última previsión", "Días sin previsión"]
+        ]
+        .rename(columns={"_agricultor": "Agricultor"})
+        .sort_values("Días sin previsión", ascending=False)
+        .head(max_filas)
+    )
+    return retraso
 
 
 def construir_pdf(
@@ -424,7 +454,7 @@ def construir_pdf(
         tab_retraso = pd.DataFrame()
 
     tab_prod, info_sem_prod = _resumir_produccion_semana(df_prod, sem_actual, fecha_fin_sem)
-    tab_prev = _resumir_hoja_operativa(df_prev) if df_prev is not None and not df_prev.empty else pd.DataFrame()
+    tab_prev = _resumir_previsiones_retraso(df_prev, fecha_fin_sem)
 
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -493,105 +523,4 @@ def construir_pdf(
     pdf.set_fill_color(240, 244, 248)
     pdf.set_font("Helvetica", "B", 9.5)
     kpis = (
-        f"Visitas: {tot_vis} ({diff_vis:+d} vs sem. ant.)  |  "
-        f"Agricultores únicos: {agr_unicos}  |  "
-        f"Técnicos activos: {tec_activos}"
-    )
-    pdf.cell(0, 10, limpiar_txt(kpis), border=1, ln=True, fill=True)
-    pdf.ln(5)
-
-    dibujar_tabla("1. Visitas por Técnico/a", tab_tec, [90, 45, 45])
-    dibujar_tabla("2. Visitas por Cultivo / Género", tab_gen, [120, 60])
-    dibujar_tabla("3. Menciones a Precios en la Semana", tab_precios, [25, 40, 45, 70])
-    dibujar_tabla(
-        f"4. Agricultores con > 30 días sin visita - {campana_txt} (Top 25)",
-        tab_retraso.head(25),
-        [65, 50, 32, 33],
-    )
-
-    pdf.add_page()
-    pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 9, limpiar_txt("PRODUCCIÓN Y PREVISIONES"), ln=True)
-    pdf.ln(3)
-
-    origen_prod = f" - {nombre_hoja_prod}" if nombre_hoja_prod else ""
-    titulo_prod = f"5. Producción ({info_sem_prod}){origen_prod}"
-    dibujar_tabla(
-        titulo_prod,
-        tab_prod,
-        [80, 50, 50],
-        nota_vacia="Hoja de producción no configurada o sin datos.",
-        resaltar_ultima_fila=not tab_prod.empty,
-    )
-
-    titulo_prev = f"6. Previsiones ({nombre_hoja_prev})" if nombre_hoja_prev else "6. Previsiones"
-    dibujar_tabla(
-        titulo_prev,
-        tab_prev,
-        [60, 40, 40, 40],
-        nota_vacia="Hoja de previsiones no configurada o sin datos.",
-    )
-
-    cuerpo_mail = (
-        f"Adjunto el informe semanal correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
-        f"- Total visitas: {tot_vis} ({diff_vis:+d} vs semana anterior)\n"
-        f"- Agricultores únicos visitados: {agr_unicos}\n"
-        f"- Técnicos activos: {tec_activos}\n"
-        f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
-        f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
-        f"- Producción ({info_sem_prod}): {'Incluida' if not tab_prod.empty else 'Sin datos'}\n"
-        f"- Hoja previsiones incluida: {'Sí (' + nombre_hoja_prev + ')' if nombre_hoja_prev else 'No configurada'}\n"
-    )
-    nombre_pdf = f"Informe_Semanal_{sem_actual.strftime('%Y_%m_%d')}.pdf"
-    return bytes(pdf.output()), cuerpo_mail, nombre_pdf
-
-
-def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
-    remitente = os.environ["EMAIL_REMITENTE"].strip()
-    password_app = os.environ["EMAIL_PASSWORD_APP"].strip()
-    destinatarios = [d.strip() for d in os.environ["EMAIL_DESTINATARIOS"].split(",") if d.strip()]
-    if not destinatarios:
-        raise ValueError("EMAIL_DESTINATARIOS no contiene correos válidos.")
-
-    msg = EmailMessage()
-    msg["Subject"] = f"Informe Semanal - {nombre_pdf.replace('.pdf', '')}"
-    msg["From"] = remitente
-    msg["To"] = ", ".join(destinatarios)
-    msg.set_content(cuerpo)
-    msg.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename=nombre_pdf)
-
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(remitente, password_app)
-        smtp.send_message(msg)
-
-
-if __name__ == "__main__":
-    creds_gcp, gc_client = _obtener_credenciales_y_cliente()
-    df_visitas = cargar_datos_visitas(gc_client)
-
-    df_prod, hoja_prod = _cargar_hoja_externa(
-        creds_gcp,
-        gc_client,
-        "SHEET_ID_PRODUCCION",
-        "SHEET_TAB_PRODUCCION",
-        ["Producción", "Produccion", "Prod", "Registro", "Datos", "Hoja1"],
-        gid_fijo=1803974226,
-    )
-    df_prev, hoja_prev = _cargar_hoja_externa(
-        creds_gcp,
-        gc_client,
-        "SHEET_ID_PREVISIONES",
-        "SHEET_TAB_PREVISIONES",
-        ["Previsiones", "Prevision", "Estimaciones", "Datos"],
-        gid_fijo=269665997,
-    )
-
-    pdf_data, texto_cuerpo, archivo_nombre = construir_pdf(
-        df_visitas,
-        df_prod=df_prod,
-        nombre_hoja_prod=hoja_prod,
-        df_prev=df_prev,
-        nombre_hoja_prev=hoja_prev,
-    )
-    enviar_correo(pdf_data, texto_cuerpo, archivo_nombre)
-    print(f"Informe '{archivo_nombre}' enviado correctamente.")
+        f"Visitas: {tot_vis} ({diff_vis
