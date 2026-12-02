@@ -1,6 +1,7 @@
 import os
 import json
 import smtplib
+import unicodedata
 from email.message import EmailMessage
 import pandas as pd
 import gspread
@@ -13,7 +14,12 @@ def limpiar_txt(t) -> str:
     return str(t).encode("latin-1", "replace").decode("latin-1")
 
 
-def cargar_datos_visitas() -> pd.DataFrame:
+def _normalizar_nombre(texto: str) -> str:
+    s = unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode("ascii")
+    return " ".join(s.lower().strip().split())
+
+
+def _obtener_cliente_gspread():
     raw_json = os.environ.get("GCP_SERVICE_ACCOUNT_JSON", "").strip()
     if not raw_json:
         raise ValueError("Falta el secreto GCP_SERVICE_ACCOUNT_JSON.")
@@ -24,8 +30,70 @@ def cargar_datos_visitas() -> pd.DataFrame:
         "https://www.googleapis.com/auth/drive.readonly",
     ]
     creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-    gc = gspread.authorize(creds)
+    return gspread.authorize(creds)
 
+
+def _leer_pestana_opcional(sh, nombre_env: str, candidatos: list[str]) -> tuple[pd.DataFrame, str | None]:
+    """Busca una pestaña por variable de entorno o nombres candidatos."""
+    pestanas_reales = {ws.title: ws for ws in sh.worksheets()}
+    mapa_norm = {_normalizar_nombre(titulo): titulo for titulo in pestanas_reales}
+
+    objetivos = []
+    if os.environ.get(nombre_env, "").strip():
+        objetivos.append(os.environ[nombre_env].strip())
+    objetivos.extend(candidatos)
+
+    titulo_encontrado = None
+    for cand in objetivos:
+        if cand in pestanas_reales:
+            titulo_encontrado = cand
+            break
+        norm_cand = _normalizar_nombre(cand)
+        if norm_cand in mapa_norm:
+            titulo_encontrado = mapa_norm[norm_cand]
+            break
+
+    if not titulo_encontrado:
+        return pd.DataFrame(), None
+
+    ws = pestanas_reales[titulo_encontrado]
+    registros = ws.get_all_records()
+    df = pd.DataFrame(registros)
+    if df.empty:
+        return pd.DataFrame(), titulo_encontrado
+
+    df.columns = [str(c).strip() for c in df.columns]
+    return df, titulo_encontrado
+
+
+def _cargar_hoja_externa(
+    gc,
+    env_id: str,
+    env_tab: str,
+    candidatos_tab: list[str],
+    gid_fijo: int | None = None,
+) -> tuple[pd.DataFrame, str | None]:
+    """Abre una hoja externa por su secreto ID y lee la pestaña por gid exacto o nombre."""
+    sheet_id = os.environ.get(env_id, "").strip()
+    if not sheet_id:
+        return pd.DataFrame(), None
+
+    sh_ext = gc.open_by_key(sheet_id)
+
+    if gid_fijo is not None:
+        try:
+            ws = sh_ext.get_worksheet_by_id(gid_fijo)
+            df = pd.DataFrame(ws.get_all_records())
+            if not df.empty:
+                df.columns = [str(c).strip() for c in df.columns]
+            return df, ws.title
+        except Exception:
+            pass
+
+    return _leer_pestana_opcional(sh_ext, env_tab, candidatos_tab)
+
+
+def cargar_datos_visitas(gc) -> pd.DataFrame:
     sheet_id = os.environ.get("SHEET_ID_TECNICOS", "").strip()
     if not sheet_id:
         raise ValueError("Falta el secreto SHEET_ID_TECNICOS.")
@@ -57,7 +125,63 @@ def cargar_datos_visitas() -> pd.DataFrame:
     return df
 
 
-def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
+def _resumir_hoja_operativa(df: pd.DataFrame, max_filas: int = 20) -> pd.DataFrame:
+    """Agrupa las columnas numéricas por la primera columna de categoría detectada."""
+    if df.empty:
+        return pd.DataFrame()
+
+    work = df.copy()
+    cols_texto = [
+        c for c in work.columns
+        if _normalizar_nombre(c) in {
+            "genero", "cultivo", "familia", "producto", "variedad",
+            "tecnico", "tecnico/a", "agricultor", "agricultor/a", "finca", "invernadero", "semana"
+        }
+    ]
+    if not cols_texto:
+        for c in work.columns:
+            if _normalizar_nombre(c) not in {"fecha", "observaciones", "anotaciones", "notas", "comentarios"}:
+                if not pd.api.types.is_numeric_dtype(work[c]):
+                    cols_texto.append(c)
+                    break
+
+    cols_num = []
+    for c in work.columns:
+        if c in cols_texto or _normalizar_nombre(c) in {"fecha", "ano", "año", "semana"}:
+            continue
+        limpio = (
+            work[c]
+            .astype(str)
+            .str.replace(".", "", regex=False)
+            .str.replace(",", ".", regex=False)
+            .str.extract(r"(-?\d+(?:\.\d+)?)")[0]
+        )
+        serie_num = pd.to_numeric(limpio, errors="coerce")
+        if serie_num.notna().sum() > 0 and serie_num.notna().sum() >= max(1, int(len(work) * 0.3)):
+            work[c] = serie_num
+            cols_num.append(c)
+
+    if cols_texto and cols_num:
+        grp_col = cols_texto[0]
+        top_nums = cols_num[:3]
+        resumen = (
+            work.groupby(grp_col, as_index=False, dropna=False)[top_nums]
+            .sum(numeric_only=True)
+        )
+        for col in top_nums:
+            resumen[col] = resumen[col].round(2)
+        return resumen.sort_values(top_nums[0], ascending=False).head(max_filas)
+
+    return work[list(work.columns[:4])].head(max_filas)
+
+
+def construir_pdf(
+    df: pd.DataFrame,
+    df_prod: pd.DataFrame | None = None,
+    nombre_hoja_prod: str | None = None,
+    df_prev: pd.DataFrame | None = None,
+    nombre_hoja_prev: str | None = None,
+) -> tuple[bytes, str, str]:
     df = df.copy()
     df["Inicio_Semana"] = df["Fecha"].dt.to_period("W").apply(lambda r: r.start_time.normalize())
     sem_actual = df["Inicio_Semana"].max()
@@ -68,6 +192,16 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
 
     fecha_fin_sem = sem_actual + pd.Timedelta(days=6)
     periodo_txt = f"{sem_actual.strftime('%d/%m/%Y')} al {fecha_fin_sem.strftime('%d/%m/%Y')}"
+
+    # Inicio de campaña actual (1 de agosto por defecto; sobrescribible con INICIO_CAMPANA=YYYY-MM-DD)
+    env_inicio_campana = os.environ.get("INICIO_CAMPANA", "").strip()
+    if env_inicio_campana and pd.notna(pd.to_datetime(env_inicio_campana, errors="coerce")):
+        inicio_campana = pd.to_datetime(env_inicio_campana).normalize()
+    else:
+        anio_campana = fecha_fin_sem.year if fecha_fin_sem.month >= 8 else fecha_fin_sem.year - 1
+        inicio_campana = pd.Timestamp(year=anio_campana, month=8, day=1)
+
+    campana_txt = f"Campaña desde {inicio_campana.strftime('%d/%m/%Y')}"
 
     tot_vis = len(df_act)
     diff_vis = tot_vis - len(df_ant)
@@ -102,17 +236,6 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
             tab_precios["Fecha"] = tab_precios["Fecha"].dt.strftime("%Y-%m-%d")
     else:
         tab_precios = pd.DataFrame()
-        
-
-# Inicio de campaña actual (1 de agosto por defecto; sobrescribible con INICIO_CAMPANA=YYYY-MM-DD)
-    env_inicio_campana = os.environ.get("INICIO_CAMPANA", "").strip()
-    if env_inicio_campana and pd.notna(pd.to_datetime(env_inicio_campana, errors="coerce")):
-        inicio_campana = pd.to_datetime(env_inicio_campana).normalize()
-    else:
-        anio_campana = fecha_fin_sem.year if fecha_fin_sem.month >= 8 else fecha_fin_sem.year - 1
-        inicio_campana = pd.Timestamp(year=anio_campana, month=8, day=1)
-
-    campana_txt = f"Campaña desde {inicio_campana.strftime('%d/%m/%Y')}"
 
     # 4. Agricultores con > 30 días sin visita en la campaña actual al cierre de la semana seleccionada
     df_campana = df[(df["Fecha"] >= inicio_campana) & (df["Fecha"] <= fecha_fin_sem)].sort_values("Fecha")
@@ -135,13 +258,63 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
     else:
         tab_retraso = pd.DataFrame()
 
+    # 5 y 6. Resúmenes de Producción y Previsiones
+    tab_prod = _resumir_hoja_operativa(df_prod) if df_prod is not None and not df_prod.empty else pd.DataFrame()
+    tab_prev = _resumir_hoja_operativa(df_prev) if df_prev is not None and not df_prev.empty else pd.DataFrame()
+
     # Maquetación del PDF
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
+    ancho_util = pdf.w - pdf.l_margin - pdf.r_margin  # 180 mm en A4
 
+    def calcular_anchos(df_tab: pd.DataFrame, preferidos: list[float]) -> list[float]:
+        n = len(df_tab.columns)
+        if n == 0:
+            return []
+        if len(preferidos) == n and sum(preferidos) > 0:
+            factor = ancho_util / sum(preferidos)
+            return [w * factor for w in preferidos]
+        return [ancho_util / n] * n
+
+    def dibujar_tabla(
+        titulo: str,
+        df_tab: pd.DataFrame,
+        preferidos: list[float],
+        nota_vacia: str = "Sin registros en este apartado.",
+    ):
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(0, 7, limpiar_txt(titulo), ln=True)
+        if df_tab.empty:
+            pdf.set_font("Helvetica", "I", 9)
+            pdf.cell(0, 6, limpiar_txt(nota_vacia), ln=True)
+            pdf.ln(3)
+            return
+
+        anchos = calcular_anchos(df_tab, preferidos)
+
+        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_fill_color(31, 41, 55)
+        pdf.set_text_color(255, 255, 255)
+        for col, w in zip(df_tab.columns, anchos):
+            pdf.cell(w, 7, limpiar_txt(col)[:28], border=1, fill=True)
+        pdf.ln()
+
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_text_color(0, 0, 0)
+        for idx, (_, row) in enumerate(df_tab.iterrows()):
+            pdf.set_fill_color(248, 250, 252) if idx % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            for col, w in zip(df_tab.columns, anchos):
+                max_chars = max(8, int(w / 2.2))
+                val = limpiar_txt(row[col])[:max_chars]
+                pdf.cell(w, 6.5, val, border=1, fill=True)
+            pdf.ln()
+        pdf.ln(4)
+
+    # Página 1: Visitas y alertas de campaña
+    pdf.add_page()
     pdf.set_font("Helvetica", "B", 15)
-    pdf.cell(0, 9, limpiar_txt("INFORME SEMANAL DE TÉCNICOS"), ln=True)
+    pdf.cell(0, 9, limpiar_txt("INFORME EJECUTIVO SEMANAL"), ln=True)
     pdf.set_font("Helvetica", "", 10)
     pdf.set_text_color(90, 90, 90)
     pdf.cell(0, 6, limpiar_txt(f"Semana del {periodo_txt}  |  {campana_txt}"), ln=True)
@@ -158,56 +331,50 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
     pdf.cell(0, 10, limpiar_txt(kpis), border=1, ln=True, fill=True)
     pdf.ln(5)
 
-    def dibujar_tabla(titulo: str, df_tab: pd.DataFrame, anchos: list[int]):
-        pdf.set_font("Helvetica", "B", 11)
-        pdf.set_text_color(0, 0, 0)
-        pdf.cell(0, 7, limpiar_txt(titulo), ln=True)
-        if df_tab.empty:
-            pdf.set_font("Helvetica", "I", 9)
-            pdf.cell(0, 6, limpiar_txt("Sin registros en este apartado."), ln=True)
-            pdf.ln(3)
-            return
-
-        pdf.set_font("Helvetica", "B", 9)
-        pdf.set_fill_color(31, 41, 55)
-        pdf.set_text_color(255, 255, 255)
-        for col, w in zip(df_tab.columns, anchos):
-            pdf.cell(w, 7, limpiar_txt(col), border=1, fill=True)
-        pdf.ln()
-
-        pdf.set_font("Helvetica", "", 8.5)
-        pdf.set_text_color(0, 0, 0)
-        for idx, (_, row) in enumerate(df_tab.iterrows()):
-            pdf.set_fill_color(248, 250, 252) if idx % 2 == 1 else pdf.set_fill_color(255, 255, 255)
-            for col, w in zip(df_tab.columns, anchos):
-                val = limpiar_txt(row[col])[:45]
-                pdf.cell(w, 6.5, val, border=1, fill=True)
-            pdf.ln()
-        pdf.ln(4)
-
-    anchos_tec = [90, 45, 55][: len(tab_tec.columns)] if not tab_tec.empty else []
-    dibujar_tabla("1. Visitas por Técnico/a", tab_tec, anchos_tec)
-    dibujar_tabla("2. Visitas por Cultivo / Género", tab_gen, [120, 70])
-
-    anchos_p = [25, 40, 45, 80][: len(tab_precios.columns)] if not tab_precios.empty else []
-    dibujar_tabla("3. Menciones a Precios en la Semana", tab_precios, anchos_p)
-
+    dibujar_tabla("1. Visitas por Técnico/a", tab_tec, [90, 45, 45])
+    dibujar_tabla("2. Visitas por Cultivo / Género", tab_gen, [120, 60])
+    dibujar_tabla("3. Menciones a Precios en la Semana", tab_precios, [25, 40, 45, 70])
     dibujar_tabla(
         f"4. Agricultores con > 30 días sin visita - {campana_txt} (Top 25)",
         tab_retraso.head(25),
-        [65, 55, 35, 35],
+        [65, 50, 32, 33],
+    )
+
+    # Página 2: Producción y Previsiones
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 9, limpiar_txt("PRODUCCIÓN Y PREVISIONES"), ln=True)
+    pdf.ln(3)
+
+    titulo_prod = f"5. Producción ({nombre_hoja_prod})" if nombre_hoja_prod else "5. Producción"
+    dibujar_tabla(
+        titulo_prod,
+        tab_prod,
+        [60, 40, 40, 40],
+        nota_vacia="Hoja de producción no configurada o sin datos.",
+    )
+
+    titulo_prev = f"6. Previsiones ({nombre_hoja_prev})" if nombre_hoja_prev else "6. Previsiones"
+    dibujar_tabla(
+        titulo_prev,
+        tab_prev,
+        [60, 40, 40, 40],
+        nota_vacia="Hoja de previsiones no configurada o sin datos.",
     )
 
     cuerpo_mail = (
-        f"Adjunto el informe semanal de técnicos correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
+        f"Adjunto el informe semanal correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
         f"- Total visitas: {tot_vis} ({diff_vis:+d} vs semana anterior)\n"
         f"- Agricultores únicos visitados: {agr_unicos}\n"
         f"- Técnicos activos: {tec_activos}\n"
         f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
         f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
+        f"- Hoja producción incluida: {'Sí (' + nombre_hoja_prod + ')' if nombre_hoja_prod else 'No configurada'}\n"
+        f"- Hoja previsiones incluida: {'Sí (' + nombre_hoja_prev + ')' if nombre_hoja_prev else 'No configurada'}\n"
     )
-    nombre_pdf = f"Informe_Tecnicos_{sem_actual.strftime('%Y_%m_%d')}.pdf"
+    nombre_pdf = f"Informe_Semanal_{sem_actual.strftime('%Y_%m_%d')}.pdf"
     return bytes(pdf.output()), cuerpo_mail, nombre_pdf
+
 
 def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
     remitente = os.environ["EMAIL_REMITENTE"].strip()
@@ -217,7 +384,7 @@ def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
         raise ValueError("EMAIL_DESTINATARIOS no contiene correos válidos.")
 
     msg = EmailMessage()
-    msg["Subject"] = f"Informe Semanal de Técnicos - {nombre_pdf.replace('.pdf', '')}"
+    msg["Subject"] = f"Informe Semanal - {nombre_pdf.replace('.pdf', '')}"
     msg["From"] = remitente
     msg["To"] = ", ".join(destinatarios)
     msg.set_content(cuerpo)
@@ -229,7 +396,30 @@ def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
 
 
 if __name__ == "__main__":
-    df_visitas = cargar_datos_visitas()
-    pdf_data, texto_cuerpo, archivo_nombre = construir_pdf(df_visitas)
+    gc_client = _obtener_cliente_gspread()
+    df_visitas = cargar_datos_visitas(gc_client)
+
+    df_prod, hoja_prod = _cargar_hoja_externa(
+        gc_client,
+        "SHEET_ID_PRODUCCION",
+        "SHEET_TAB_PRODUCCION",
+        ["Producción", "Produccion", "Prod", "Registro", "Datos"],
+        gid_fijo=1803974226,
+    )
+    df_prev, hoja_prev = _cargar_hoja_externa(
+        gc_client,
+        "SHEET_ID_PREVISIONES",
+        "SHEET_TAB_PREVISIONES",
+        ["Previsiones", "Prevision", "Estimaciones", "Datos"],
+        gid_fijo=269665997,
+    )
+
+    pdf_data, texto_cuerpo, archivo_nombre = construir_pdf(
+        df_visitas,
+        df_prod=df_prod,
+        nombre_hoja_prod=hoja_prod,
+        df_prev=df_prev,
+        nombre_hoja_prev=hoja_prev,
+    )
     enviar_correo(pdf_data, texto_cuerpo, archivo_nombre)
     print(f"Informe '{archivo_nombre}' enviado correctamente.")
