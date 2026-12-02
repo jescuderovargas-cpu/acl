@@ -1,3 +1,4 @@
+import io
 import os
 import json
 import smtplib
@@ -6,6 +7,7 @@ from email.message import EmailMessage
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
+from googleapiclient.discovery import build
 from fpdf import FPDF
 
 
@@ -19,7 +21,7 @@ def _normalizar_nombre(texto: str) -> str:
     return " ".join(s.lower().strip().split())
 
 
-def _obtener_cliente_gspread():
+def _obtener_credenciales_y_cliente():
     raw_json = os.environ.get("GCP_SERVICE_ACCOUNT_JSON", "").strip()
     if not raw_json:
         raise ValueError("Falta el secreto GCP_SERVICE_ACCOUNT_JSON.")
@@ -30,7 +32,7 @@ def _obtener_cliente_gspread():
         "https://www.googleapis.com/auth/drive.readonly",
     ]
     creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-    return gspread.authorize(creds)
+    return creds, gspread.authorize(creds)
 
 
 def _leer_pestana_opcional(sh, nombre_env: str, candidatos: list[str]) -> tuple[pd.DataFrame, str | None]:
@@ -66,19 +68,73 @@ def _leer_pestana_opcional(sh, nombre_env: str, candidatos: list[str]) -> tuple[
     return df, titulo_encontrado
 
 
+def _leer_excel_desde_drive(
+    creds,
+    sheet_id: str,
+    env_tab: str,
+    candidatos_tab: list[str],
+) -> tuple[pd.DataFrame, str | None]:
+    """Descarga un archivo Office (.xlsx / .xls) desde Google Drive y lee su pestaña."""
+    drive_service = build("drive", "v3", credentials=creds)
+    meta = drive_service.files().get(fileId=sheet_id, fields="name").execute()
+    nombre_archivo = meta.get("name", "Hoja externa")
+    contenido = drive_service.files().get_media(fileId=sheet_id).execute()
+
+    excel_file = io.BytesIO(contenido)
+    xl = pd.ExcelFile(excel_file, engine="openpyxl")
+
+    objetivos = []
+    if os.environ.get(env_tab, "").strip():
+        objetivos.append(os.environ[env_tab].strip())
+    objetivos.extend(candidatos_tab)
+
+    hoja_elegida = xl.sheet_names[0]
+    mapa_hojas = {_normalizar_nombre(nombre): nombre for nombre in xl.sheet_names}
+    encontrada = False
+
+    for cand in objetivos:
+        if cand in xl.sheet_names:
+            hoja_elegida = cand
+            encontrada = True
+            break
+        norm_cand = _normalizar_nombre(cand)
+        if norm_cand in mapa_hojas:
+            hoja_elegida = mapa_hojas[norm_cand]
+            encontrada = True
+            break
+
+    if not encontrada:
+        for nombre in xl.sheet_names:
+            norm_n = _normalizar_nombre(nombre)
+            if any(_normalizar_nombre(c) in norm_n for c in candidatos_tab):
+                hoja_elegida = nombre
+                break
+
+    df = xl.parse(hoja_elegida)
+    if not df.empty:
+        df.columns = [str(c).strip() for c in df.columns]
+    return df, f"{nombre_archivo} ({hoja_elegida})"
+
+
 def _cargar_hoja_externa(
+    creds,
     gc,
     env_id: str,
     env_tab: str,
     candidatos_tab: list[str],
     gid_fijo: int | None = None,
 ) -> tuple[pd.DataFrame, str | None]:
-    """Abre una hoja externa por su secreto ID y lee la pestaña por gid exacto o nombre."""
+    """Abre una hoja externa por su secreto ID; si es un archivo Office, lo lee vía Drive API."""
     sheet_id = os.environ.get(env_id, "").strip()
     if not sheet_id:
         return pd.DataFrame(), None
 
-    sh_ext = gc.open_by_key(sheet_id)
+    try:
+        sh_ext = gc.open_by_key(sheet_id)
+    except gspread.exceptions.APIError as exc:
+        if "Office file" in str(exc) or "not supported for this document" in str(exc):
+            return _leer_excel_desde_drive(creds, sheet_id, env_tab, candidatos_tab)
+        raise
 
     if gid_fijo is not None:
         try:
@@ -396,10 +452,11 @@ def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
 
 
 if __name__ == "__main__":
-    gc_client = _obtener_cliente_gspread()
+    creds_gcp, gc_client = _obtener_credenciales_y_cliente()
     df_visitas = cargar_datos_visitas(gc_client)
 
     df_prod, hoja_prod = _cargar_hoja_externa(
+        creds_gcp,
         gc_client,
         "SHEET_ID_PRODUCCION",
         "SHEET_TAB_PRODUCCION",
@@ -407,6 +464,7 @@ if __name__ == "__main__":
         gid_fijo=1803974226,
     )
     df_prev, hoja_prev = _cargar_hoja_externa(
+        creds_gcp,
         gc_client,
         "SHEET_ID_PREVISIONES",
         "SHEET_TAB_PREVISIONES",
