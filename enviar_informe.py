@@ -21,6 +21,38 @@ def _normalizar_nombre(texto: str) -> str:
     return " ".join(s.lower().strip().split())
 
 
+def _a_numero(serie: pd.Series) -> pd.Series:
+    """Convierte cadenas numéricas con formato español o inglés a float."""
+    limpio = (
+        serie.astype(str)
+        .str.replace("\u20ac", "", regex=False)
+        .str.replace("€", "", regex=False)
+        .str.strip()
+    )
+    # Si tiene coma decimal y punto de miles (ej: 1.234,56)
+    ambos = limpio.str.contains(r"\.", regex=True) & limpio.str.contains(",", regex=False)
+    limpio = limpio.where(~ambos, limpio.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
+    # Si solo tiene coma decimal (ej: 123,45)
+    solo_coma = (~ambos) & limpio.str.contains(",", regex=False)
+    limpio = limpio.where(~solo_coma, limpio.str.replace(",", ".", regex=False))
+    extraido = limpio.str.extract(r"(-?\d+(?:\.\d+)?)")[0]
+    return pd.to_numeric(extraido, errors="coerce")
+
+
+def _buscar_columna(df: pd.DataFrame, candidatos: list[str]) -> str | None:
+    mapa = {_normalizar_nombre(c): c for c in df.columns}
+    for cand in candidatos:
+        norm = _normalizar_nombre(cand)
+        if norm in mapa:
+            return mapa[norm]
+    for cand in candidatos:
+        norm = _normalizar_nombre(cand)
+        for col_norm, col_real in mapa.items():
+            if norm in col_norm:
+                return col_real
+    return None
+
+
 def _obtener_credenciales_y_cliente():
     raw_json = os.environ.get("GCP_SERVICE_ACCOUNT_JSON", "").strip()
     if not raw_json:
@@ -181,9 +213,110 @@ def cargar_datos_visitas(gc) -> pd.DataFrame:
     return df
 
 
+def _resumir_produccion_semana(
+    df_prod: pd.DataFrame | None,
+    sem_actual: pd.Timestamp,
+    fecha_fin_sem: pd.Timestamp,
+    max_filas: int = 25,
+) -> tuple[pd.DataFrame, str]:
+    """
+    Filtra Producción a la semana actual y resume costes de mano de obra y desviaciones
+    por familia de producto (Familia / Género).
+    """
+    if df_prod is None or df_prod.empty:
+        return pd.DataFrame(), "Sin datos de producción"
+
+    work = df_prod.copy()
+    col_fecha = _buscar_columna(work, ["FECHA", "Fecha"])
+    etiqueta_sem = f"Semana {sem_actual.strftime('%d/%m/%Y')} al {fecha_fin_sem.strftime('%d/%m/%Y')}"
+
+    if col_fecha:
+        fechas = pd.to_datetime(work[col_fecha], dayfirst=True, errors="coerce")
+        work["_fecha_dt"] = fechas
+        validas = work.dropna(subset=["_fecha_dt"]).copy()
+        if not validas.empty:
+            sem_prod = validas[(validas["_fecha_dt"] >= sem_actual) & (validas["_fecha_dt"] <= fecha_fin_sem)].copy()
+            if sem_prod.empty:
+                # Si la hoja no tiene datos en esa semana exacta, toma la última semana registrada
+                validas["_ini_sem"] = validas["_fecha_dt"].dt.to_period("W").apply(lambda r: r.start_time.normalize())
+                ult_ini = validas["_ini_sem"].max()
+                ult_fin = ult_ini + pd.Timedelta(days=6)
+                sem_prod = validas[validas["_ini_sem"] == ult_ini].copy()
+                etiqueta_sem = f"Última semana con datos: {ult_ini.strftime('%d/%m/%Y')} al {ult_fin.strftime('%d/%m/%Y')}"
+            work = sem_prod
+
+    col_familia = _buscar_columna(work, ["FAMILIA", "Familia de producto", "Familia producto", "GÉNERO", "Genero", "Cultivo"])
+    if not col_familia:
+        col_familia = work.columns[0]
+
+    work["_familia"] = work[col_familia].fillna("Sin especificar").astype(str).str.strip()
+    work["_familia"] = work["_familia"].replace("", "Sin especificar")
+
+    col_mo_total = _buscar_columna(work, ["TOTAL IMPORTES", "Total importes", "Coste MO Total", "Importe MO"])
+    col_imp_base = _buscar_columna(work, ["TOTAL IMPORTE", "Total importe"])
+    col_imp_extra = _buscar_columna(work, ["TOTAL IMPORTE EXTRA", "Total importe extra"])
+    col_mo_est = _buscar_columna(work, ["Coste Mo Estimado", "COSTE MO ESTIMADO", "MO Estimada"])
+    col_desv = _buscar_columna(work, ["Desviación", "Desviacion", "DESVIACION"])
+    col_kg = _buscar_columna(work, ["TOTAL KG CONFECCIONADOS", "Total kg confeccionados", "KG MOVIDOS", "Kg movidos", "Kilos"])
+
+    if col_mo_total:
+        work["_mo_real"] = _a_numero(work[col_mo_total]).fillna(0.0)
+    else:
+        base_num = _a_numero(work[col_imp_base]).fillna(0.0) if col_imp_base else 0.0
+        extra_num = _a_numero(work[col_imp_extra]).fillna(0.0) if col_imp_extra else 0.0
+        work["_mo_real"] = base_num + extra_num
+
+    tiene_mo_est = col_mo_est is not None
+    work["_mo_est"] = _a_numero(work[col_mo_est]).fillna(0.0) if tiene_mo_est else 0.0
+
+    if col_desv and _a_numero(work[col_desv]).notna().any():
+        work["_desv"] = _a_numero(work[col_desv]).fillna(0.0)
+    elif tiene_mo_est:
+        work["_desv"] = work["_mo_real"] - work["_mo_est"]
+    else:
+        work["_desv"] = 0.0
+
+    tiene_kg = col_kg is not None
+    work["_kg"] = _a_numero(work[col_kg]).fillna(0.0) if tiene_kg else 0.0
+
+    agregado = (
+        work.groupby("_familia", as_index=False, dropna=False)
+        .agg(
+            Coste_MO=("_mo_real", "sum"),
+            MO_Est=("_mo_est", "sum"),
+            Desviacion=("_desv", "sum"),
+            Kg_Conf=("_kg", "sum"),
+        )
+        .sort_values("Coste_MO", ascending=False)
+        .head(max_filas)
+    )
+
+    # Fila total general de la tabla
+    totales = {
+        "Familia": "TOTAL",
+        "Coste MO": round(agregado["Coste_MO"].sum(), 2),
+        "MO Est.": round(agregado["MO_Est"].sum(), 2),
+        "Desviación": round(agregado["Desviacion"].sum(), 2),
+    }
+    if tiene_kg:
+        totales["Kg Conf."] = round(agregado["Kg_Conf"].sum(), 1)
+
+    salida = pd.DataFrame({
+        "Familia": agregado["_familia"],
+        "Coste MO": agregado["Coste_MO"].round(2),
+        "MO Est.": agregado["MO_Est"].round(2),
+        "Desviación": agregado["Desviacion"].round(2),
+    })
+    if tiene_kg:
+        salida["Kg Conf."] = agregado["Kg_Conf"].round(1)
+
+    salida = pd.concat([salida, pd.DataFrame([totales])], ignore_index=True)
+    return salida, etiqueta_sem
+
+
 def _resumir_hoja_operativa(df: pd.DataFrame, max_filas: int = 20) -> pd.DataFrame:
     """Agrupa las columnas numéricas por la primera columna de categoría detectada."""
-    if df.empty:
+    if df is None or df.empty:
         return pd.DataFrame()
 
     work = df.copy()
@@ -205,14 +338,7 @@ def _resumir_hoja_operativa(df: pd.DataFrame, max_filas: int = 20) -> pd.DataFra
     for c in work.columns:
         if c in cols_texto or _normalizar_nombre(c) in {"fecha", "ano", "año", "semana"}:
             continue
-        limpio = (
-            work[c]
-            .astype(str)
-            .str.replace(".", "", regex=False)
-            .str.replace(",", ".", regex=False)
-            .str.extract(r"(-?\d+(?:\.\d+)?)")[0]
-        )
-        serie_num = pd.to_numeric(limpio, errors="coerce")
+        serie_num = _a_numero(work[c])
         if serie_num.notna().sum() > 0 and serie_num.notna().sum() >= max(1, int(len(work) * 0.3)):
             work[c] = serie_num
             cols_num.append(c)
@@ -314,8 +440,8 @@ def construir_pdf(
     else:
         tab_retraso = pd.DataFrame()
 
-    # 5 y 6. Resúmenes de Producción y Previsiones
-    tab_prod = _resumir_hoja_operativa(df_prod) if df_prod is not None and not df_prod.empty else pd.DataFrame()
+    # 5 y 6. Resúmenes de Producción (semana actual, MO por familia y desviaciones) y Previsiones
+    tab_prod, info_sem_prod = _resumir_produccion_semana(df_prod, sem_actual, fecha_fin_sem)
     tab_prev = _resumir_hoja_operativa(df_prev) if df_prev is not None and not df_prev.empty else pd.DataFrame()
 
     # Maquetación del PDF
@@ -337,6 +463,7 @@ def construir_pdf(
         df_tab: pd.DataFrame,
         preferidos: list[float],
         nota_vacia: str = "Sin registros en este apartado.",
+        resaltar_ultima_fila: bool = False,
     ):
         pdf.set_font("Helvetica", "B", 11)
         pdf.set_text_color(0, 0, 0)
@@ -356,10 +483,16 @@ def construir_pdf(
             pdf.cell(w, 7, limpiar_txt(col)[:28], border=1, fill=True)
         pdf.ln()
 
-        pdf.set_font("Helvetica", "", 8.5)
-        pdf.set_text_color(0, 0, 0)
+        total_filas = len(df_tab)
         for idx, (_, row) in enumerate(df_tab.iterrows()):
-            pdf.set_fill_color(248, 250, 252) if idx % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            es_total = resaltar_ultima_fila and (idx == total_filas - 1)
+            if es_total:
+                pdf.set_font("Helvetica", "B", 8.5)
+                pdf.set_fill_color(226, 232, 240)
+            else:
+                pdf.set_font("Helvetica", "", 8.5)
+                pdf.set_fill_color(248, 250, 252) if idx % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            pdf.set_text_color(0, 0, 0)
             for col, w in zip(df_tab.columns, anchos):
                 max_chars = max(8, int(w / 2.2))
                 val = limpiar_txt(row[col])[:max_chars]
@@ -402,12 +535,15 @@ def construir_pdf(
     pdf.cell(0, 9, limpiar_txt("PRODUCCIÓN Y PREVISIONES"), ln=True)
     pdf.ln(3)
 
-    titulo_prod = f"5. Producción ({nombre_hoja_prod})" if nombre_hoja_prod else "5. Producción"
+    origen_prod = f" - {nombre_hoja_prod}" if nombre_hoja_prod else ""
+    titulo_prod = f"5. Producción ({info_sem_prod}){origen_prod}"
+    anchos_prod = [52, 32, 32, 32, 32] if len(tab_prod.columns) == 5 else [60, 40, 40, 40]
     dibujar_tabla(
         titulo_prod,
         tab_prod,
-        [60, 40, 40, 40],
+        anchos_prod,
         nota_vacia="Hoja de producción no configurada o sin datos.",
+        resaltar_ultima_fila=not tab_prod.empty,
     )
 
     titulo_prev = f"6. Previsiones ({nombre_hoja_prev})" if nombre_hoja_prev else "6. Previsiones"
@@ -425,7 +561,7 @@ def construir_pdf(
         f"- Técnicos activos: {tec_activos}\n"
         f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
         f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
-        f"- Hoja producción incluida: {'Sí (' + nombre_hoja_prod + ')' if nombre_hoja_prod else 'No configurada'}\n"
+        f"- Producción ({info_sem_prod}): {'Incluida' if not tab_prod.empty else 'Sin datos'}\n"
         f"- Hoja previsiones incluida: {'Sí (' + nombre_hoja_prev + ')' if nombre_hoja_prev else 'No configurada'}\n"
     )
     nombre_pdf = f"Informe_Semanal_{sem_actual.strftime('%Y_%m_%d')}.pdf"
@@ -460,7 +596,7 @@ if __name__ == "__main__":
         gc_client,
         "SHEET_ID_PRODUCCION",
         "SHEET_TAB_PRODUCCION",
-        ["Producción", "Produccion", "Prod", "Registro", "Datos"],
+        ["Producción", "Produccion", "Prod", "Registro", "Datos", "Hoja1"],
         gid_fijo=1803974226,
     )
     df_prev, hoja_prev = _cargar_hoja_externa(
