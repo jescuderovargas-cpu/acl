@@ -374,4 +374,170 @@ def construir_pdf(
 
     tot_vis = len(df_act)
     diff_vis = tot_vis - len(df_ant)
-    agr_unicos = df_act["Agricultor/a"].nunique() if "Agricultor/a" in df
+    agr_unicos = df_act["Agricultor/a"].nunique() if "Agricultor/a" in df_act.columns else 0
+    tec_activos = df_act["Técnico/a"].nunique() if "Técnico/a" in df_act.columns else 0
+
+    if "Técnico/a" in df_act.columns and not df_act.empty:
+        agg_tec = {"Visitas": ("Fecha", "count")}
+        if "Agricultor/a" in df_act.columns:
+            agg_tec["Agricultores"] = ("Agricultor/a", "nunique")
+        tab_tec = df_act.groupby("Técnico/a", as_index=False).agg(**agg_tec).sort_values("Visitas", ascending=False)
+    else:
+        tab_tec = pd.DataFrame()
+
+    if "Género" in df_act.columns and not df_act.empty:
+        tab_gen = (
+            df_act.groupby("Género", as_index=False)
+            .agg(Visitas=("Fecha", "count"))
+            .sort_values("Visitas", ascending=False)
+        )
+    else:
+        tab_gen = pd.DataFrame()
+
+    if "Anotaciones" in df_act.columns and not df_act.empty:
+        mask_precio = df_act["Anotaciones"].astype(str).str.contains("preci", case=False, na=False)
+        cols_p = [c for c in ["Fecha", "Técnico/a", "Agricultor/a", "Anotaciones"] if c in df_act.columns]
+        tab_precios = df_act[mask_precio][cols_p].copy()
+        if "Fecha" in tab_precios.columns and not tab_precios.empty:
+            tab_precios["Fecha"] = tab_precios["Fecha"].dt.strftime("%Y-%m-%d")
+    else:
+        tab_precios = pd.DataFrame()
+
+    df_campana = df[(df["Fecha"] >= inicio_campana) & (df["Fecha"] <= fecha_fin_sem)].sort_values("Fecha")
+    if "Agricultor/a" in df_campana.columns and not df_campana.empty:
+        agg_ult = {"Ultima_Visita": ("Fecha", "max")}
+        if "Técnico/a" in df_campana.columns:
+            agg_ult["Tecnico"] = ("Técnico/a", lambda s: s.dropna().iloc[-1] if s.notna().any() else "-")
+        ult_vis = df_campana.groupby("Agricultor/a", as_index=False).agg(**agg_ult)
+        if "Tecnico" not in ult_vis.columns:
+            ult_vis["Tecnico"] = "-"
+        ult_vis["Días sin visita"] = (fecha_fin_sem - ult_vis["Ultima_Visita"]).dt.days
+        ult_vis["Última visita"] = ult_vis["Ultima_Visita"].dt.strftime("%Y-%m-%d")
+        tab_retraso = (
+            ult_vis[ult_vis["Días sin visita"] > 30][
+                ["Agricultor/a", "Tecnico", "Última visita", "Días sin visita"]
+            ]
+            .rename(columns={"Tecnico": "Técnico/a"})
+            .sort_values("Días sin visita", ascending=False)
+        )
+    else:
+        tab_retraso = pd.DataFrame()
+
+    tab_prod, info_sem_prod = _resumir_produccion_semana(df_prod, sem_actual, fecha_fin_sem)
+    tab_prev = _resumir_hoja_operativa(df_prev) if df_prev is not None and not df_prev.empty else pd.DataFrame()
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    ancho_util = pdf.w - pdf.l_margin - pdf.r_margin
+
+    def calcular_anchos(df_tab: pd.DataFrame, preferidos: list[float]) -> list[float]:
+        n = len(df_tab.columns)
+        if n == 0:
+            return []
+        if len(preferidos) == n and sum(preferidos) > 0:
+            factor = ancho_util / sum(preferidos)
+            return [w * factor for w in preferidos]
+        return [ancho_util / n] * n
+
+    def dibujar_tabla(
+        titulo: str,
+        df_tab: pd.DataFrame,
+        preferidos: list[float],
+        nota_vacia: str = "Sin registros en este apartado.",
+        resaltar_ultima_fila: bool = False,
+    ):
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(0, 7, limpiar_txt(titulo), ln=True)
+        if df_tab.empty:
+            pdf.set_font("Helvetica", "I", 9)
+            pdf.cell(0, 6, limpiar_txt(nota_vacia), ln=True)
+            pdf.ln(3)
+            return
+
+        anchos = calcular_anchos(df_tab, preferidos)
+
+        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_fill_color(31, 41, 55)
+        pdf.set_text_color(255, 255, 255)
+        for col, w in zip(df_tab.columns, anchos):
+            pdf.cell(w, 7, limpiar_txt(col)[:28], border=1, fill=True)
+        pdf.ln()
+
+        total_filas = len(df_tab)
+        for idx, (_, row) in enumerate(df_tab.iterrows()):
+            es_total = resaltar_ultima_fila and (idx == total_filas - 1)
+            if es_total:
+                pdf.set_font("Helvetica", "B", 8.5)
+                pdf.set_fill_color(226, 232, 240)
+            else:
+                pdf.set_font("Helvetica", "", 8.5)
+                pdf.set_fill_color(248, 250, 252) if idx % 2 == 1 else pdf.set_fill_color(255, 255, 255)
+            pdf.set_text_color(0, 0, 0)
+            for col, w in zip(df_tab.columns, anchos):
+                max_chars = max(8, int(w / 2.2))
+                val = limpiar_txt(row[col])[:max_chars]
+                pdf.cell(w, 6.5, val, border=1, fill=True)
+            pdf.ln()
+        pdf.ln(4)
+
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.cell(0, 9, limpiar_txt("INFORME EJECUTIVO SEMANAL"), ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_text_color(90, 90, 90)
+    pdf.cell(0, 6, limpiar_txt(f"Semana del {periodo_txt}  |  {campana_txt}"), ln=True)
+    pdf.ln(4)
+
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_fill_color(240, 244, 248)
+    pdf.set_font("Helvetica", "B", 9.5)
+    kpis = (
+        f"Visitas: {tot_vis} ({diff_vis:+d} vs sem. ant.)  |  "
+        f"Agricultores únicos: {agr_unicos}  |  "
+        f"Técnicos activos: {tec_activos}"
+    )
+    pdf.cell(0, 10, limpiar_txt(kpis), border=1, ln=True, fill=True)
+    pdf.ln(5)
+
+    dibujar_tabla("1. Visitas por Técnico/a", tab_tec, [90, 45, 45])
+    dibujar_tabla("2. Visitas por Cultivo / Género", tab_gen, [120, 60])
+    dibujar_tabla("3. Menciones a Precios en la Semana", tab_precios, [25, 40, 45, 70])
+    dibujar_tabla(
+        f"4. Agricultores con > 30 días sin visita - {campana_txt} (Top 25)",
+        tab_retraso.head(25),
+        [65, 50, 32, 33],
+    )
+
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 9, limpiar_txt("PRODUCCIÓN Y PREVISIONES"), ln=True)
+    pdf.ln(3)
+
+    origen_prod = f" - {nombre_hoja_prod}" if nombre_hoja_prod else ""
+    titulo_prod = f"5. Producción ({info_sem_prod}){origen_prod}"
+    dibujar_tabla(
+        titulo_prod,
+        tab_prod,
+        [80, 50, 50],
+        nota_vacia="Hoja de producción no configurada o sin datos.",
+        resaltar_ultima_fila=not tab_prod.empty,
+    )
+
+    titulo_prev = f"6. Previsiones ({nombre_hoja_prev})" if nombre_hoja_prev else "6. Previsiones"
+    dibujar_tabla(
+        titulo_prev,
+        tab_prev,
+        [60, 40, 40, 40],
+        nota_vacia="Hoja de previsiones no configurada o sin datos.",
+    )
+
+    cuerpo_mail = (
+        f"Adjunto el informe semanal correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
+        f"- Total visitas: {tot_vis} ({diff_vis:+d} vs semana anterior)\n"
+        f"- Agricultores únicos visitados: {agr_unicos}\n"
+        f"- Técnicos activos: {tec_activos}\n"
+        f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
+        f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
+        f"- Producción ({info_sem_prod}): {'Incluida' if not tab_prod.empty else 'Sin datos'}\n"
+        f"- Hoja prev
