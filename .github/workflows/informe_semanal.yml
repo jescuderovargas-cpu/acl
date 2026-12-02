@@ -19,7 +19,7 @@ jobs:
           python-version: "3.11"
 
       - name: Instalar dependencias
-        run: pip install pandas gspread google-auth fpdf2
+        run: pip install pandas gspread google-auth google-api-python-client openpyxl fpdf2
 
       - name: Generar PDF y enviar por correo
         env:
