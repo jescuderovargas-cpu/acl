@@ -523,4 +523,8 @@ def construir_pdf(
     pdf.set_fill_color(240, 244, 248)
     pdf.set_font("Helvetica", "B", 9.5)
     kpis = (
-        f"Visitas: {tot_vis} ({diff_vis
+        f"Visitas: {tot_vis} ({diff_vis:+d} vs sem. ant.)  |  "
+        f"Agricultores únicos: {agr_unicos}  |  "
+        f"Técnicos activos: {tec_activos}"
+    )
+    pdf.cell(0
