@@ -25,6 +25,8 @@ jobs:
         env:
           GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
           SHEET_ID_TECNICOS: ${{ secrets.SHEET_ID_TECNICOS }}
+          SHEET_ID_PRODUCCION: ${{ secrets.SHEET_ID_PRODUCCION }}
+          SHEET_ID_PREVISIONES: ${{ secrets.SHEET_ID_PREVISIONES }}
           EMAIL_REMITENTE: ${{ secrets.EMAIL_REMITENTE }}
           EMAIL_PASSWORD_APP: ${{ secrets.EMAIL_PASSWORD_APP }}
           EMAIL_DESTINATARIOS: ${{ secrets.EMAIL_DESTINATARIOS }}
