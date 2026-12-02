@@ -567,4 +567,62 @@ def construir_pdf(
         f"Adjunto el informe semanal correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
         f"- Total visitas: {tot_vis} ({diff_vis:+d} vs semana anterior)\n"
         f"- Agricultores únicos visitados: {agr_unicos}\n"
-        f"-
+        f"- Técnicos activos: {tec_activos}\n"
+        f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
+        f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
+        f"- Producción ({info_sem_prod}): {'Incluida' if not tab_prod.empty else 'Sin datos'}\n"
+        f"- Agricultores con más de 7 días sin previsión: {len(tab_prev)}\n"
+    )
+    nombre_pdf = f"Informe_Semanal_{sem_actual.strftime('%Y_%m_%d')}.pdf"
+    return bytes(pdf.output()), cuerpo_mail, nombre_pdf
+
+
+def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
+    remitente = os.environ["EMAIL_REMITENTE"].strip()
+    password_app = os.environ["EMAIL_PASSWORD_APP"].strip()
+    destinatarios = [d.strip() for d in os.environ["EMAIL_DESTINATARIOS"].split(",") if d.strip()]
+    if not destinatarios:
+        raise ValueError("EMAIL_DESTINATARIOS no contiene correos válidos.")
+
+    msg = EmailMessage()
+    msg["Subject"] = f"Informe Semanal - {nombre_pdf.replace('.pdf', '')}"
+    msg["From"] = remitente
+    msg["To"] = ", ".join(destinatarios)
+    msg.set_content(cuerpo)
+    msg.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename=nombre_pdf)
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+        smtp.login(remitente, password_app)
+        smtp.send_message(msg)
+
+
+if __name__ == "__main__":
+    creds_gcp, gc_client = _obtener_credenciales_y_cliente()
+    df_visitas = cargar_datos_visitas(gc_client)
+
+    df_prod, hoja_prod = _cargar_hoja_externa(
+        creds_gcp,
+        gc_client,
+        "SHEET_ID_PRODUCCION",
+        "SHEET_TAB_PRODUCCION",
+        ["Producción", "Produccion", "Prod", "Registro", "Datos", "Hoja1"],
+        gid_fijo=1803974226,
+    )
+    df_prev, hoja_prev = _cargar_hoja_externa(
+        creds_gcp,
+        gc_client,
+        "SHEET_ID_PREVISIONES",
+        "SHEET_TAB_PREVISIONES",
+        ["Previsiones", "Prevision", "Estimaciones", "Datos"],
+        gid_fijo=269665997,
+    )
+
+    pdf_data, texto_cuerpo, archivo_nombre = construir_pdf(
+        df_visitas,
+        df_prod=df_prod,
+        nombre_hoja_prod=hoja_prod,
+        df_prev=df_prev,
+        nombre_hoja_prev=hoja_prev,
+    )
+    enviar_correo(pdf_data, texto_cuerpo, archivo_nombre)
+    print(f"Informe '{archivo_nombre}' enviado correctamente.")
