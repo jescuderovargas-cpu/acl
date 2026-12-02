@@ -527,4 +527,44 @@ def construir_pdf(
         f"Agricultores únicos: {agr_unicos}  |  "
         f"Técnicos activos: {tec_activos}"
     )
-    pdf.cell(0
+    pdf.cell(0, 10, limpiar_txt(kpis), border=1, ln=True, fill=True)
+    pdf.ln(5)
+
+    dibujar_tabla("1. Visitas por Técnico/a", tab_tec, [90, 45, 45])
+    dibujar_tabla("2. Visitas por Cultivo / Género", tab_gen, [120, 60])
+    dibujar_tabla("3. Menciones a Precios en la Semana", tab_precios, [25, 40, 45, 70])
+    dibujar_tabla(
+        f"4. Agricultores con > 30 días sin visita - {campana_txt} (Top 25)",
+        tab_retraso.head(25),
+        [65, 50, 32, 33],
+    )
+
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 9, limpiar_txt("PRODUCCIÓN Y PREVISIONES"), ln=True)
+    pdf.ln(3)
+
+    origen_prod = f" - {nombre_hoja_prod}" if nombre_hoja_prod else ""
+    titulo_prod = f"5. Producción ({info_sem_prod}){origen_prod}"
+    dibujar_tabla(
+        titulo_prod,
+        tab_prod,
+        [80, 50, 50],
+        nota_vacia="Hoja de producción no configurada o sin datos.",
+        resaltar_ultima_fila=not tab_prod.empty,
+    )
+
+    origen_prev = f" - {nombre_hoja_prev}" if nombre_hoja_prev else ""
+    titulo_prev = f"6. Agricultores con más de 7 días sin previsión{origen_prev}"
+    dibujar_tabla(
+        titulo_prev,
+        tab_prev,
+        [95, 42, 43],
+        nota_vacia="No hay agricultores con más de 7 días sin previsión.",
+    )
+
+    cuerpo_mail = (
+        f"Adjunto el informe semanal correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
+        f"- Total visitas: {tot_vis} ({diff_vis:+d} vs semana anterior)\n"
+        f"- Agricultores únicos visitados: {agr_unicos}\n"
+        f"-
