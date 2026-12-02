@@ -1,4 +1,5 @@
 name: Enviar Informe Semanal de Técnicos
+pip install pandas gspread google-auth google-api-python-client openpyxl fpdf2
 
 on:
   schedule:
