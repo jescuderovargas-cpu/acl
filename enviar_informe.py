@@ -305,11 +305,12 @@ def _resumir_produccion_semana(
 def _resumir_previsiones_retraso(
     df_prev: pd.DataFrame | None,
     fecha_ref: pd.Timestamp,
+    inicio_campana: pd.Timestamp,
     max_filas: int = 30,
 ) -> pd.DataFrame:
     """
-    Devuelve únicamente los agricultores con más de 7 días sin previsión
-    a fecha de cierre de la semana analizada.
+    Devuelve únicamente los agricultores de la campaña actual con más de 7 días
+    sin previsión a fecha de cierre de la semana analizada.
     """
     if df_prev is None or df_prev.empty:
         return pd.DataFrame()
@@ -353,7 +354,9 @@ def _resumir_previsiones_retraso(
     if work.empty:
         return pd.DataFrame()
 
-    work = work[work["_fecha_prev"] <= fecha_ref].copy()
+    work = work[
+        (work["_fecha_prev"] >= inicio_campana) & (work["_fecha_prev"] <= fecha_ref)
+    ].copy()
     if work.empty:
         return pd.DataFrame()
 
@@ -454,7 +457,7 @@ def construir_pdf(
         tab_retraso = pd.DataFrame()
 
     tab_prod, info_sem_prod = _resumir_produccion_semana(df_prod, sem_actual, fecha_fin_sem)
-    tab_prev = _resumir_previsiones_retraso(df_prev, fecha_fin_sem)
+    tab_prev = _resumir_previsiones_retraso(df_prev, fecha_fin_sem, inicio_campana)
 
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -555,12 +558,12 @@ def construir_pdf(
     )
 
     origen_prev = f" - {nombre_hoja_prev}" if nombre_hoja_prev else ""
-    titulo_prev = f"6. Agricultores con más de 7 días sin previsión{origen_prev}"
+    titulo_prev = f"6. Agricultores con más de 7 días sin previsión - {campana_txt}{origen_prev}"
     dibujar_tabla(
         titulo_prev,
         tab_prev,
         [95, 42, 43],
-        nota_vacia="No hay agricultores con más de 7 días sin previsión.",
+        nota_vacia=f"No hay agricultores con más de 7 días sin previsión en {campana_txt.lower()}.",
     )
 
     cuerpo_mail = (
@@ -571,7 +574,7 @@ def construir_pdf(
         f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
         f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
         f"- Producción ({info_sem_prod}): {'Incluida' if not tab_prod.empty else 'Sin datos'}\n"
-        f"- Agricultores con más de 7 días sin previsión: {len(tab_prev)}\n"
+        f"- Agricultores con más de 7 días sin previsión ({campana_txt}): {len(tab_prev)}\n"
     )
     nombre_pdf = f"Informe_Semanal_{sem_actual.strftime('%Y_%m_%d')}.pdf"
     return bytes(pdf.output()), cuerpo_mail, nombre_pdf
