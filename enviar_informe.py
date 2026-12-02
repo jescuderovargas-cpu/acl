@@ -102,14 +102,25 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
             tab_precios["Fecha"] = tab_precios["Fecha"].dt.strftime("%Y-%m-%d")
     else:
         tab_precios = pd.DataFrame()
+        
 
-    # 4. Agricultores con > 30 días sin visita al cierre de la semana seleccionada
-    df_hist = df[df["Fecha"] <= fecha_fin_sem]
-    if "Agricultor/a" in df_hist.columns and not df_hist.empty:
+# Inicio de campaña actual (1 de agosto por defecto; sobrescribible con INICIO_CAMPANA=YYYY-MM-DD)
+    env_inicio_campana = os.environ.get("INICIO_CAMPANA", "").strip()
+    if env_inicio_campana and pd.notna(pd.to_datetime(env_inicio_campana, errors="coerce")):
+        inicio_campana = pd.to_datetime(env_inicio_campana).normalize()
+    else:
+        anio_campana = fecha_fin_sem.year if fecha_fin_sem.month >= 8 else fecha_fin_sem.year - 1
+        inicio_campana = pd.Timestamp(year=anio_campana, month=8, day=1)
+
+    campana_txt = f"Campaña desde {inicio_campana.strftime('%d/%m/%Y')}"
+
+    # 4. Agricultores con > 30 días sin visita en la campaña actual al cierre de la semana seleccionada
+    df_campana = df[(df["Fecha"] >= inicio_campana) & (df["Fecha"] <= fecha_fin_sem)].sort_values("Fecha")
+    if "Agricultor/a" in df_campana.columns and not df_campana.empty:
         agg_ult = {"Ultima_Visita": ("Fecha", "max")}
-        if "Técnico/a" in df_hist.columns:
+        if "Técnico/a" in df_campana.columns:
             agg_ult["Tecnico"] = ("Técnico/a", lambda s: s.dropna().iloc[-1] if s.notna().any() else "-")
-        ult_vis = df_hist.groupby("Agricultor/a", as_index=False).agg(**agg_ult)
+        ult_vis = df_campana.groupby("Agricultor/a", as_index=False).agg(**agg_ult)
         if "Tecnico" not in ult_vis.columns:
             ult_vis["Tecnico"] = "-"
         ult_vis["Días sin visita"] = (fecha_fin_sem - ult_vis["Ultima_Visita"]).dt.days
@@ -133,7 +144,7 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
     pdf.cell(0, 9, limpiar_txt("INFORME SEMANAL DE TÉCNICOS"), ln=True)
     pdf.set_font("Helvetica", "", 10)
     pdf.set_text_color(90, 90, 90)
-    pdf.cell(0, 6, limpiar_txt(f"Semana del {periodo_txt}"), ln=True)
+    pdf.cell(0, 6, limpiar_txt(f"Semana del {periodo_txt}  |  {campana_txt}"), ln=True)
     pdf.ln(4)
 
     pdf.set_text_color(0, 0, 0)
@@ -182,22 +193,21 @@ def construir_pdf(df: pd.DataFrame) -> tuple[bytes, str, str]:
     dibujar_tabla("3. Menciones a Precios en la Semana", tab_precios, anchos_p)
 
     dibujar_tabla(
-        "4. Agricultores con > 30 días sin visita (Top 25)",
+        f"4. Agricultores con > 30 días sin visita - {campana_txt} (Top 25)",
         tab_retraso.head(25),
         [65, 55, 35, 35],
     )
 
     cuerpo_mail = (
-        f"Adjunto el informe semanal de técnicos correspondiente a la semana del {periodo_txt}.\n\n"
+        f"Adjunto el informe semanal de técnicos correspondiente a la semana del {periodo_txt} ({campana_txt}).\n\n"
         f"- Total visitas: {tot_vis} ({diff_vis:+d} vs semana anterior)\n"
         f"- Agricultores únicos visitados: {agr_unicos}\n"
         f"- Técnicos activos: {tec_activos}\n"
         f"- Menciones a precios en anotaciones: {len(tab_precios)}\n"
-        f"- Agricultores con > 30 días sin visita: {len(tab_retraso)}\n"
+        f"- Agricultores con > 30 días sin visita ({campana_txt}): {len(tab_retraso)}\n"
     )
     nombre_pdf = f"Informe_Tecnicos_{sem_actual.strftime('%Y_%m_%d')}.pdf"
     return bytes(pdf.output()), cuerpo_mail, nombre_pdf
-
 
 def enviar_correo(pdf_bytes: bytes, cuerpo: str, nombre_pdf: str):
     remitente = os.environ["EMAIL_REMITENTE"].strip()
