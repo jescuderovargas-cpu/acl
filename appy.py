@@ -732,11 +732,11 @@ alertas_pendientes = [
 ]
 
 if alertas_pendientes:
-    with st.container(border=True):
-        cab_izq, cab_der = st.columns([4, 1])
-        with cab_izq:
-            st.subheader(f"Alertas pendientes línea a línea ({len(alertas_pendientes)})")
-        with cab_der:
+    with st.expander(f"Bandeja de alertas pendientes ({len(alertas_pendientes)})", expanded=False):
+        col_info, col_btn = st.columns([4, 1])
+        with col_info:
+            st.caption("Agrupadas por área. Marca **✓ OK** en cada línea revisada para retirarla de pendientes.")
+        with col_btn:
             if st.session_state["alertas_controladas"]:
                 st.button(
                     "Restaurar OK",
@@ -745,29 +745,33 @@ if alertas_pendientes:
                     use_container_width=True,
                 )
 
-        for idx, alerta in enumerate(alertas_pendientes):
-            c_msg, c_btn = st.columns([6, 1])
-            with c_msg:
-                st.warning(f"**[{alerta['area']}]** {alerta['texto']}")
-            with c_btn:
-                st.button(
-                    "✓ OK",
-                    key=f"ok_item_{idx}_{alerta['id']}",
-                    on_click=_marcar_alerta_ok,
-                    args=(alerta["id"],),
-                    use_container_width=True,
-                )
+        areas_ordenadas = sorted({a["area"] for a in alertas_pendientes})
+
+        for area in areas_ordenadas:
+            items_area = [a for a in alertas_pendientes if a["area"] == area]
+            with st.expander(f"{area} ({len(items_area)})", expanded=False):
+                for idx, alerta in enumerate(items_area):
+                    c_msg, c_btn = st.columns([7, 1])
+                    with c_msg:
+                        st.markdown(alerta["texto"])
+                    with c_btn:
+                        st.button(
+                            "✓ OK",
+                            key=f"ok_grp_{area}_{idx}_{alerta['id']}",
+                            on_click=_marcar_alerta_ok,
+                            args=(alerta["id"],),
+                            use_container_width=True,
+                        )
 elif st.session_state["alertas_controladas"]:
-    c_ok, c_rest = st.columns([4, 1])
-    with c_ok:
+    with st.expander("Alertas controladas en esta sesión (0 pendientes)", expanded=False):
         st.success("Todas las líneas de alerta han sido marcadas como OK en esta sesión.")
-    with c_rest:
         st.button(
             "Mostrar de nuevo",
             key="btn_mostrar_alertas_de_nuevo",
             on_click=_restaurar_alertas,
             use_container_width=True,
         )
+
 
 
 
