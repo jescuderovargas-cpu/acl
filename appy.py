@@ -1751,14 +1751,14 @@ else:
         ]
         if c in df.columns
     ]
-    with st.expander("Detalle de previsiones", expanded=False):
+        with st.expander("Detalle de previsiones", expanded=False):
         busqueda_prev = st.text_input(
             "Buscar en el detalle",
             placeholder="Escribe nombre, producto, responsable, ubicación...",
             key="buscador_detalle_previsiones",
         ).strip()
 
-                df_detalle_prev = df[cols_visibles].copy()
+        df_detalle_prev = df[cols_visibles].copy()
         if "Fecha_" in df_detalle_prev.columns:
             df_detalle_prev["Fecha_"] = pd.to_datetime(
                 df_detalle_prev["Fecha_"], errors="coerce"
