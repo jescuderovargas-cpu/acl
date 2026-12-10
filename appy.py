@@ -498,19 +498,17 @@ def _restaurar_alertas() -> None:
 
 
 # ---------------------------------------------------------
-# 4.5 CENTRO DE ALERTAS OPERATIVAS (BANDEJA DE EXCEPCIONES)
+# 4.5 CENTRO DE ALERTAS OPERATIVAS (LINEA A LINEA)
 # ---------------------------------------------------------
-# Aquí construyes las alertas activas de la vista/fuentes disponibles.
-# Ejemplo de estructura de cada alerta:
+# Cada elemento de `alertas_activas` es una línea individual revisable con ✓ OK:
 # {
-#     "id": "prev_sin_7d_2026-12-10",
-#     "area": "Previsiones",
-#     "titulo": "12 agricultores de la campaña llevan más de 7 días sin previsión",
-#     "detalle": "Revisar seguimiento comercial / entregas pendientes",
+#     "id": "...",
+#     "area": "Previsiones" | "Campo" | "Producción",
+#     "texto": "...",
 # }
 alertas_activas: list[dict[str, str]] = []
 
-# 1. Alerta de Previsiones (> 7 días desde última fecha registrada por agricultor)
+# 1. Líneas de alerta en Previsiones (> 7 días en la última campaña)
 try:
     cfg_prev = next((v for v in FUENTES.values() if v.get("tipo") == "entregas"), None)
     if cfg_prev:
@@ -523,27 +521,42 @@ try:
         if not df_prev_raw.empty:
             df_prev = limpiar_entregas(df_prev_raw)
             col_agr = buscar_columna(df_prev, ["Nombre", "Agricultor", "Agricultor/a", "Productor"])
+            col_camp = buscar_columna(df_prev, ["Campaña", "Campana"])
             if col_agr and "Fecha_" in df_prev.columns and not df_prev.empty:
-                f_ref = pd.to_datetime(df_prev["Fecha_"], errors="coerce").max().normalize()
-                ult_prev = (
-                    df_prev.dropna(subset=[col_agr, "Fecha_"])
-                    .assign(_f=lambda d: pd.to_datetime(d["Fecha_"], errors="coerce").dt.normalize())
-                    .groupby(col_agr, as_index=False)["_f"]
-                    .max()
-                )
-                ult_prev["dias"] = (f_ref - ult_prev["_f"]).dt.days
-                n_sin_7d = int((ult_prev["dias"] > 7).sum())
-                if n_sin_7d > 0:
-                    alertas_activas.append({
-                        "id": f"prev_7d_{f_ref.strftime('%Y-%m-%d')}_{n_sin_7d}",
-                        "area": "Previsiones",
-                        "titulo": f"{n_sin_7d} agricultor(es) con más de 7 días desde su última entrega prevista (ref. {f_ref.strftime('%d/%m/%Y')})",
-                        "detalle": "Revisar seguimiento comercial en Previsiones.",
-                    })
+                df_prev_sub = df_prev.dropna(subset=[col_agr, "Fecha_"]).copy()
+                df_prev_sub["_f"] = pd.to_datetime(df_prev_sub["Fecha_"], errors="coerce").dt.normalize()
+                df_prev_sub = df_prev_sub.dropna(subset=["_f"])
+
+                camp_label = "all"
+                if col_camp and df_prev_sub[col_camp].notna().any():
+                    ultima_camp_prev = (
+                        df_prev_sub.groupby(col_camp)["_f"]
+                        .max()
+                        .sort_values()
+                        .index[-1]
+                    )
+                    camp_label = str(ultima_camp_prev)
+                    df_prev_sub = df_prev_sub[df_prev_sub[col_camp] == ultima_camp_prev]
+
+                if not df_prev_sub.empty:
+                    f_ref = df_prev_sub["_f"].max()
+                    ult_prev = df_prev_sub.groupby(col_agr, as_index=False)["_f"].max()
+                    ult_prev["dias"] = (f_ref - ult_prev["_f"]).dt.days
+                    retrasados_prev = ult_prev[ult_prev["dias"] > 7].sort_values("dias", ascending=False)
+
+                    for _, fila in retrasados_prev.iterrows():
+                        agr_nombre = str(fila[col_agr]).strip()
+                        dias_num = int(fila["dias"])
+                        f_ult_str = fila["_f"].strftime("%d/%m/%Y")
+                        alertas_activas.append({
+                            "id": f"prev_7d_{camp_label}_{agr_nombre}_{f_ult_str}",
+                            "area": "Previsiones",
+                            "texto": f"**{agr_nombre}** — {dias_num} días desde última fecha prevista ({f_ult_str})",
+                        })
 except Exception:
     pass
 
-# 2. Alerta de Campo (próximas visitas vencidas o agricultores sin visita en > 7 días)
+# 2. Líneas de alerta en Campo (> 7 días sin visita en la última campaña)
 try:
     cfg_vis = next((v for v in FUENTES.values() if v.get("tipo") == "visitas"), None)
     if cfg_vis:
@@ -556,28 +569,41 @@ try:
         if not df_vis_raw.empty:
             df_vis = limpiar_visitas(df_vis_raw)
             col_agr_vis = buscar_columna(df_vis, ["Agricultor/a", "Agricultor", "Nombre"])
+            col_camp_vis = buscar_columna(df_vis, ["Campaña", "Campana"])
             if col_agr_vis and "Fecha" in df_vis.columns and not df_vis.empty:
-                f_vis_ref = pd.to_datetime(df_vis["Fecha"], errors="coerce").max().normalize()
-                ult_vis = (
-                    df_vis.dropna(subset=[col_agr_vis, "Fecha"])
-                    .assign(_f=lambda d: pd.to_datetime(d["Fecha"], errors="coerce").dt.normalize())
-                    .groupby(col_agr_vis, as_index=False)["_f"]
-                    .max()
-                )
-                ult_vis["dias"] = (f_vis_ref - ult_vis["_f"]).dt.days
-                n_vis_7d = int((ult_vis["dias"] > 7).sum())
-                if n_vis_7d > 0:
-                    alertas_activas.append({
-                        "id": f"campo_7d_{f_vis_ref.strftime('%Y-%m-%d')}_{n_vis_7d}",
-                        "area": "Campo",
-                        "titulo": f"{n_vis_7d} agricultor(es) sin visita en más de 7 días (ref. {f_vis_ref.strftime('%d/%m/%Y')})",
-                        "detalle": "Revisar agenda técnica en Campo.",
-                    })
+                df_vis_sub = df_vis.dropna(subset=[col_agr_vis, "Fecha"]).copy()
+                df_vis_sub["_f"] = pd.to_datetime(df_vis_sub["Fecha"], errors="coerce").dt.normalize()
+                df_vis_sub = df_vis_sub.dropna(subset=["_f"])
+
+                camp_vis_label = "all"
+                if col_camp_vis and df_vis_sub[col_camp_vis].notna().any():
+                    ultima_camp_vis = (
+                        df_vis_sub.groupby(col_camp_vis)["_f"]
+                        .max()
+                        .sort_values()
+                        .index[-1]
+                    )
+                    camp_vis_label = str(ultima_camp_vis)
+                    df_vis_sub = df_vis_sub[df_vis_sub[col_camp_vis] == ultima_camp_vis]
+
+                if not df_vis_sub.empty:
+                    f_vis_ref = df_vis_sub["_f"].max()
+                    ult_vis = df_vis_sub.groupby(col_agr_vis, as_index=False)["_f"].max()
+                    ult_vis["dias"] = (f_vis_ref - ult_vis["_f"]).dt.days
+                    retrasados_vis = ult_vis[ult_vis["dias"] > 7].sort_values("dias", ascending=False)
+
+                    for _, fila in retrasados_vis.iterrows():
+                        agr_nombre = str(fila[col_agr_vis]).strip()
+                        dias_num = int(fila["dias"])
+                        f_ult_str = fila["_f"].strftime("%d/%m/%Y")
+                        alertas_activas.append({
+                            "id": f"campo_7d_{camp_vis_label}_{agr_nombre}_{f_ult_str}",
+                            "area": "Campo",
+                            "texto": f"**{agr_nombre}** — {dias_num} días sin visita (última: {f_ult_str})",
+                        })
 except Exception:
     pass
 
-
-# Filtrar las que el Coordinador ya ha dado por controladas en esta sesión
 alertas_pendientes = [
     a for a in alertas_activas if a["id"] not in st.session_state["alertas_controladas"]
 ]
@@ -586,7 +612,7 @@ if alertas_pendientes:
     with st.container(border=True):
         cab_izq, cab_der = st.columns([4, 1])
         with cab_izq:
-            st.subheader(f"Alertas pendientes de revisión ({len(alertas_pendientes)})")
+            st.subheader(f"Alertas pendientes línea a línea ({len(alertas_pendientes)})")
         with cab_der:
             if st.session_state["alertas_controladas"]:
                 st.button(
@@ -596,14 +622,14 @@ if alertas_pendientes:
                     use_container_width=True,
                 )
 
-        for alerta in alertas_pendientes:
-            c_msg, c_btn = st.columns([5, 1])
+        for idx, alerta in enumerate(alertas_pendientes):
+            c_msg, c_btn = st.columns([6, 1])
             with c_msg:
-                st.warning(f"**[{alerta['area']}]** {alerta['titulo']} — {alerta['detalle']}")
+                st.warning(f"**[{alerta['area']}]** {alerta['texto']}")
             with c_btn:
                 st.button(
                     "✓ OK",
-                    key=f"ok_{alerta['id']}",
+                    key=f"ok_item_{idx}_{alerta['id']}",
                     on_click=_marcar_alerta_ok,
                     args=(alerta["id"],),
                     use_container_width=True,
@@ -611,7 +637,7 @@ if alertas_pendientes:
 elif st.session_state["alertas_controladas"]:
     c_ok, c_rest = st.columns([4, 1])
     with c_ok:
-        st.success("Todas las alertas de esta sesión han sido marcadas como controladas.")
+        st.success("Todas las líneas de alerta han sido marcadas como OK en esta sesión.")
     with c_rest:
         st.button(
             "Mostrar de nuevo",
@@ -619,6 +645,7 @@ elif st.session_state["alertas_controladas"]:
             on_click=_restaurar_alertas,
             use_container_width=True,
         )
+
 
 
 # ---------------------------------------------------------
