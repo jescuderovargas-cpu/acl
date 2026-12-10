@@ -1758,7 +1758,12 @@ else:
             key="buscador_detalle_previsiones",
         ).strip()
 
-        df_detalle_prev = df[cols_visibles]
+                df_detalle_prev = df[cols_visibles].copy()
+        if "Fecha_" in df_detalle_prev.columns:
+            df_detalle_prev["Fecha_"] = pd.to_datetime(
+                df_detalle_prev["Fecha_"], errors="coerce"
+            ).dt.date
+
         if busqueda_prev:
             mask_busqueda = (
                 df_detalle_prev.astype(str)
@@ -1768,4 +1773,11 @@ else:
             df_detalle_prev = df_detalle_prev[mask_busqueda]
 
         st.caption(f"Mostrando {len(df_detalle_prev):,} de {len(df):,} registros")
-        st.dataframe(df_detalle_prev, use_container_width=True, hide_index=True)
+        st.dataframe(
+            df_detalle_prev,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Fecha_": st.column_config.DateColumn("Fecha_", format="DD/MM/YYYY"),
+            },
+        )
