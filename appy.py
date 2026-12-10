@@ -485,6 +485,74 @@ if df_raw.empty:
     st.warning("La hoja seleccionada no tiene datos.")
     st.stop()
 
+if "alertas_controladas" not in st.session_state:
+    st.session_state["alertas_controladas"] = set()
+
+
+def _marcar_alerta_ok(clave_alerta: str) -> None:
+    st.session_state["alertas_controladas"].add(clave_alerta)
+
+
+def _restaurar_alertas() -> None:
+    st.session_state["alertas_controladas"].clear()
+
+
+# ---------------------------------------------------------
+# 4.5 CENTRO DE ALERTAS OPERATIVAS (BANDEJA DE EXCEPCIONES)
+# ---------------------------------------------------------
+# Aquí construyes las alertas activas de la vista/fuentes disponibles.
+# Ejemplo de estructura de cada alerta:
+# {
+#     "id": "prev_sin_7d_2026-12-10",
+#     "area": "Previsiones",
+#     "titulo": "12 agricultores de la campaña llevan más de 7 días sin previsión",
+#     "detalle": "Revisar seguimiento comercial / entregas pendientes",
+# }
+alertas_activas: list[dict[str, str]] = []
+
+# Filtrar las que el Coordinador ya ha dado por controladas en esta sesión
+alertas_pendientes = [
+    a for a in alertas_activas if a["id"] not in st.session_state["alertas_controladas"]
+]
+
+if alertas_pendientes:
+    with st.container(border=True):
+        cab_izq, cab_der = st.columns([4, 1])
+        with cab_izq:
+            st.subheader(f"Alertas pendientes de revisión ({len(alertas_pendientes)})")
+        with cab_der:
+            if st.session_state["alertas_controladas"]:
+                st.button(
+                    "Restaurar OK",
+                    key="btn_restaurar_alertas",
+                    on_click=_restaurar_alertas,
+                    use_container_width=True,
+                )
+
+        for alerta in alertas_pendientes:
+            c_msg, c_btn = st.columns([5, 1])
+            with c_msg:
+                st.warning(f"**[{alerta['area']}]** {alerta['titulo']} — {alerta['detalle']}")
+            with c_btn:
+                st.button(
+                    "✓ OK",
+                    key=f"ok_{alerta['id']}",
+                    on_click=_marcar_alerta_ok,
+                    args=(alerta["id"],),
+                    use_container_width=True,
+                )
+elif st.session_state["alertas_controladas"]:
+    c_ok, c_rest = st.columns([4, 1])
+    with c_ok:
+        st.success("Todas las alertas de esta sesión han sido marcadas como controladas.")
+    with c_rest:
+        st.button(
+            "Mostrar de nuevo",
+            key="btn_mostrar_alertas_de_nuevo",
+            on_click=_restaurar_alertas,
+            use_container_width=True,
+        )
+
 
 # ---------------------------------------------------------
 # 5. VISTA A: REGISTRO DE VISITAS
