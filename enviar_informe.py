@@ -309,8 +309,8 @@ def _resumir_previsiones_retraso(
     max_filas: int = 30,
 ) -> pd.DataFrame:
     """
-    Devuelve únicamente los agricultores de la campaña actual con más de 7 días
-    sin previsión a fecha de cierre de la semana analizada.
+    Calcula agricultores de la campaña actual con más de 7 días sin previsión.
+    Si existe columna de fecha de registro/alta, la prioriza sobre Fecha_ (día de entrega).
     """
     if df_prev is None or df_prev.empty:
         return pd.DataFrame()
@@ -318,56 +318,62 @@ def _resumir_previsiones_retraso(
     work = df_prev.copy()
     col_agr = _buscar_columna(
         work,
-        ["Agricultor/a", "Agricultor", "AGRICULTOR", "Productor", "Cliente", "Nombre", "Socio"],
+        ["Nombre", "Agricultor", "Agricultor/a", "Productor", "Cliente", "Socio"],
     )
-    col_fecha = _buscar_columna(
+    col_fecha_reg = _buscar_columna(
         work,
-        ["Fecha", "FECHA", "Fecha previsión", "Fecha prevision", "Ultima prevision", "Última previsión"],
+        [
+            "Fecha_Registro", "Fecha registro", "Fecha alta", "Fecha_Alta",
+            "Fecha creacion", "Fecha creación", "Fecha prevision", "Fecha previsión",
+        ],
+    )
+    col_fecha_entrega = _buscar_columna(
+        work,
+        ["Fecha_", "Fecha", "FECHA"],
     )
 
-    if not col_agr:
+    col_fecha = col_fecha_reg or col_fecha_entrega
+    if not col_agr or not col_fecha:
         return pd.DataFrame()
 
     work["_agricultor"] = work[col_agr].fillna("").astype(str).str.strip()
-    work = work[work["_agricultor"] != ""].copy()
+    work["_fecha_prev"] = pd.to_datetime(work[col_fecha], dayfirst=True, errors="coerce").dt.normalize()
+    work = work[(work["_agricultor"] != "") & work["_fecha_prev"].notna()].copy()
     if work.empty:
         return pd.DataFrame()
 
-    if col_fecha:
-        work["_fecha_prev"] = pd.to_datetime(work[col_fecha], dayfirst=True, errors="coerce")
-        work = work.dropna(subset=["_fecha_prev"]).copy()
+    # Filtrar campaña actual
+    col_campana = _buscar_columna(work, ["Campaña", "Campana", "CAMPANA"])
+    if col_campana and work[col_campana].notna().any():
+        ult_campana = (
+            work.dropna(subset=[col_campana])
+            .groupby(col_campana)["_fecha_prev"]
+            .max()
+            .sort_values(ascending=True)
+            .index[-1]
+        )
+        work = work[work[col_campana] == ult_campana].copy()
     else:
-        col_sem = _buscar_columna(work, ["Semana", "SEMANA"])
-        if col_sem:
-            sem_num = pd.to_numeric(_a_numero(work[col_sem]), errors="coerce").dropna().astype(int)
-            anio = fecha_ref.year
-            work = work.loc[sem_num.index].copy()
-            work["_fecha_prev"] = pd.to_datetime(
-                [f"{anio}-W{max(1, min(52, s)):02d}-1" for s in sem_num],
-                format="%G-W%V-%u",
-                errors="coerce",
-            )
-            work = work.dropna(subset=["_fecha_prev"]).copy()
-        else:
+        work = work[work["_fecha_prev"] >= inicio_campana].copy()
+
+    if work.empty:
+        return pd.DataFrame()
+
+    ref_norm = fecha_ref.normalize()
+    # Si usamos fecha de entrega (Fecha_), no tomar entregas futuras como días transcurridos
+    if col_fecha_reg is None:
+        work = work[work["_fecha_prev"] <= ref_norm].copy()
+        if work.empty:
             return pd.DataFrame()
-
-    if work.empty:
-        return pd.DataFrame()
-
-    work = work[
-        (work["_fecha_prev"] >= inicio_campana) & (work["_fecha_prev"] <= fecha_ref)
-    ].copy()
-    if work.empty:
-        return pd.DataFrame()
 
     ult = (
         work.groupby("_agricultor", as_index=False, dropna=False)
         .agg(Ultima_Prev=("_fecha_prev", "max"))
     )
-    ult["Días sin previsión"] = (fecha_ref.normalize() - ult["Ultima_Prev"].dt.normalize()).dt.days
+    ult["Días sin previsión"] = (ref_norm - ult["Ultima_Prev"]).dt.days
     ult["Última previsión"] = ult["Ultima_Prev"].dt.strftime("%Y-%m-%d")
 
-    retraso = (
+    return (
         ult[ult["Días sin previsión"] > 7][
             ["_agricultor", "Última previsión", "Días sin previsión"]
         ]
@@ -375,7 +381,7 @@ def _resumir_previsiones_retraso(
         .sort_values("Días sin previsión", ascending=False)
         .head(max_filas)
     )
-    return retraso
+
 
 
 def construir_pdf(
