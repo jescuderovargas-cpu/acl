@@ -510,6 +510,73 @@ def _restaurar_alertas() -> None:
 # }
 alertas_activas: list[dict[str, str]] = []
 
+# 1. Alerta de Previsiones (> 7 días desde última fecha registrada por agricultor)
+try:
+    cfg_prev = next((v for v in FUENTES.values() if v.get("tipo") == "entregas"), None)
+    if cfg_prev:
+        df_prev_raw = cargar_hoja_inteligente(
+            cfg_prev["file_id"],
+            cfg_prev["pestana"],
+            formato_preferido=cfg_prev.get("formato", "auto"),
+            secreto_key=cfg_prev.get("secreto", "gcp_service_account"),
+        )
+        if not df_prev_raw.empty:
+            df_prev = limpiar_entregas(df_prev_raw)
+            col_agr = buscar_columna(df_prev, ["Nombre", "Agricultor", "Agricultor/a", "Productor"])
+            if col_agr and "Fecha_" in df_prev.columns and not df_prev.empty:
+                f_ref = pd.to_datetime(df_prev["Fecha_"], errors="coerce").max().normalize()
+                ult_prev = (
+                    df_prev.dropna(subset=[col_agr, "Fecha_"])
+                    .assign(_f=lambda d: pd.to_datetime(d["Fecha_"], errors="coerce").dt.normalize())
+                    .groupby(col_agr, as_index=False)["_f"]
+                    .max()
+                )
+                ult_prev["dias"] = (f_ref - ult_prev["_f"]).dt.days
+                n_sin_7d = int((ult_prev["dias"] > 7).sum())
+                if n_sin_7d > 0:
+                    alertas_activas.append({
+                        "id": f"prev_7d_{f_ref.strftime('%Y-%m-%d')}_{n_sin_7d}",
+                        "area": "Previsiones",
+                        "titulo": f"{n_sin_7d} agricultor(es) con más de 7 días desde su última entrega prevista (ref. {f_ref.strftime('%d/%m/%Y')})",
+                        "detalle": "Revisar seguimiento comercial en Previsiones.",
+                    })
+except Exception:
+    pass
+
+# 2. Alerta de Campo (próximas visitas vencidas o agricultores sin visita en > 7 días)
+try:
+    cfg_vis = next((v for v in FUENTES.values() if v.get("tipo") == "visitas"), None)
+    if cfg_vis:
+        df_vis_raw = cargar_hoja_inteligente(
+            cfg_vis["file_id"],
+            cfg_vis["pestana"],
+            formato_preferido=cfg_vis.get("formato", "auto"),
+            secreto_key=cfg_vis.get("secreto", "gcp_service_account"),
+        )
+        if not df_vis_raw.empty:
+            df_vis = limpiar_visitas(df_vis_raw)
+            col_agr_vis = buscar_columna(df_vis, ["Agricultor/a", "Agricultor", "Nombre"])
+            if col_agr_vis and "Fecha" in df_vis.columns and not df_vis.empty:
+                f_vis_ref = pd.to_datetime(df_vis["Fecha"], errors="coerce").max().normalize()
+                ult_vis = (
+                    df_vis.dropna(subset=[col_agr_vis, "Fecha"])
+                    .assign(_f=lambda d: pd.to_datetime(d["Fecha"], errors="coerce").dt.normalize())
+                    .groupby(col_agr_vis, as_index=False)["_f"]
+                    .max()
+                )
+                ult_vis["dias"] = (f_vis_ref - ult_vis["_f"]).dt.days
+                n_vis_7d = int((ult_vis["dias"] > 7).sum())
+                if n_vis_7d > 0:
+                    alertas_activas.append({
+                        "id": f"campo_7d_{f_vis_ref.strftime('%Y-%m-%d')}_{n_vis_7d}",
+                        "area": "Campo",
+                        "titulo": f"{n_vis_7d} agricultor(es) sin visita en más de 7 días (ref. {f_vis_ref.strftime('%d/%m/%Y')})",
+                        "detalle": "Revisar agenda técnica en Campo.",
+                    })
+except Exception:
+    pass
+]
+
 # Filtrar las que el Coordinador ya ha dado por controladas en esta sesión
 alertas_pendientes = [
     a for a in alertas_activas if a["id"] not in st.session_state["alertas_controladas"]
