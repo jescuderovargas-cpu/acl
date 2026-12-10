@@ -1744,9 +1744,19 @@ else:
                 ).fillna(0)
                 st.bar_chart(piv_prev)
 
+        DIAS_SEMANA_ES = {
+        0: "Lunes",
+        1: "Martes",
+        2: "Miércoles",
+        3: "Jueves",
+        4: "Viernes",
+        5: "Sábado",
+        6: "Domingo",
+    }
+
     cols_visibles = [
         c for c in [
-            "Fecha_", "Producto", "Kg", "Semana", "Nombre",
+            "Fecha_", "dia_semana", "Producto", "Kg", "Semana", "Nombre",
             "Responsable", "Gestion", "Calibre", "Campaña", "Ubicacion", "Observaciones"
         ]
         if c in df.columns
@@ -1754,15 +1764,22 @@ else:
     with st.expander("Detalle de previsiones", expanded=False):
         busqueda_prev = st.text_input(
             "Buscar en el detalle",
-            placeholder="Escribe nombre, producto, responsable, ubicación...",
+            placeholder="Escribe nombre, producto, responsable, ubicación o día...",
             key="buscador_detalle_previsiones",
         ).strip()
 
         df_detalle_prev = df[cols_visibles].copy()
+
         if "Fecha_" in df_detalle_prev.columns:
-            df_detalle_prev["Fecha_"] = pd.to_datetime(
-                df_detalle_prev["Fecha_"], errors="coerce"
-            ).dt.date
+            fechas_dt = pd.to_datetime(df_detalle_prev["Fecha_"], errors="coerce")
+            df_detalle_prev["Fecha_"] = fechas_dt.dt.date
+
+            if "dia_semana" not in df_detalle_prev.columns:
+                df_detalle_prev.insert(
+                    df_detalle_prev.columns.get_loc("Fecha_") + 1,
+                    "dia_semana",
+                    fechas_dt.dt.dayofweek.map(DIAS_SEMANA_ES).fillna(""),
+                )
 
         if busqueda_prev:
             mask_busqueda = (
@@ -1779,5 +1796,7 @@ else:
             hide_index=True,
             column_config={
                 "Fecha_": st.column_config.DateColumn("Fecha_", format="DD/MM/YYYY"),
+                "dia_semana": st.column_config.TextColumn("Día de la semana"),
             },
         )
+
