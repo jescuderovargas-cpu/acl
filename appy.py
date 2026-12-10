@@ -1470,7 +1470,7 @@ elif cfg["tipo"] == "produccion":
 # ---------------------------------------------------------
 else:
     df = limpiar_entregas(df_raw)
-    st.title("Cuadro de Mandos — Previsiones y Entregas")
+    st.title("Cuadro de Mandos Previsiones")
     st.caption("Seguimiento de kilos previstos por producto, semana y fecha")
 
     df_campana_prev = df.copy()
