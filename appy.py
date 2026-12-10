@@ -102,7 +102,7 @@ SCOPES = [
 ]
 
 FUENTES = {
-    "Registro visitas": {
+    "Campo": {
         "file_id": "1Sm-0JmTghLfQczZ3k-W57JNZRbH10waNQj6HVOXZdgk",
         "pestana": "Registro visitas",
         "formato": "gsheet",
@@ -491,7 +491,7 @@ if df_raw.empty:
 # ---------------------------------------------------------
 if cfg["tipo"] == "visitas":
     df = limpiar_visitas(df_raw)
-    st.title("Cuadro de Mandos — Registro de Visitas")
+    st.title("Cuadro de Mandos Campo")
     st.caption("Seguimiento comercial y técnico en campo")
 
     with st.expander("Filtros", expanded=False):
