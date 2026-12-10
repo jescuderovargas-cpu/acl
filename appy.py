@@ -1563,21 +1563,33 @@ else:
     k1, _ = st.columns([1, 2])
     k1.metric("Total Kg Previstos", f"{kg_prev:,.0f} kg")
 
-    # -----------------------------------------------------
+        # -----------------------------------------------------
     # TABLA: AGRICULTORES CON MÁS DE 7 DÍAS SIN PREVISIÓN
     # -----------------------------------------------------
     col_agr_prev = buscar_columna(df_campana_prev, ["Nombre", "Agricultor", "Agricultor/a", "Productor"])
     if col_agr_prev and "Fecha_" in df_campana_prev.columns:
-        df_base_prev = df_campana_prev.dropna(subset=[col_agr_prev, "Fecha_"]).copy()
+        df_base_prev = df_campana_prev.copy()
+        df_base_prev["_fecha_norm"] = pd.to_datetime(df_base_prev["Fecha_"], errors="coerce").dt.normalize()
+        df_base_prev["_agr_limpio"] = df_base_prev[col_agr_prev].fillna("").astype(str).str.strip()
+        df_base_prev = df_base_prev[
+            (df_base_prev["_agr_limpio"] != "") & df_base_prev["_fecha_norm"].notna()
+        ].copy()
+
         if not df_base_prev.empty:
-            fecha_ref_prev = df_base_prev["Fecha_"].max()
+            if "Kg" in df_base_prev.columns:
+                df_base_prev["_kg_num"] = pd.to_numeric(df_base_prev["Kg"], errors="coerce").fillna(0.0)
+                agg_kg = ("_kg_num", "sum")
+            else:
+                agg_kg = ("_fecha_norm", "count")
+
+            fecha_ref_prev = df_base_prev["_fecha_norm"].max()
 
             resumen_prev_agr = (
-                df_base_prev.groupby(col_agr_prev, as_index=False)
+                df_base_prev.groupby("_agr_limpio", as_index=False)
                 .agg(
-                    Ultima_Prevision=("Fecha_", "max"),
-                    Previsiones=("Fecha_", "count"),
-                    Kg_Acumulados=("Kg", "sum") if "Kg" in df_base_prev.columns else ("Fecha_", "count"),
+                    Ultima_Prevision=("_fecha_norm", "max"),
+                    Previsiones=("_fecha_norm", "count"),
+                    Kg_Acumulados=agg_kg,
                     Producto=(
                         "Producto",
                         lambda s: s.dropna().iloc[-1] if "Producto" in df_base_prev.columns and s.notna().any() else "-",
@@ -1587,6 +1599,7 @@ else:
                         lambda s: s.dropna().iloc[-1] if "Responsable" in df_base_prev.columns and s.notna().any() else "-",
                     ),
                 )
+                .rename(columns={"_agr_limpio": col_agr_prev})
             )
             resumen_prev_agr["Días sin previsión"] = (
                 fecha_ref_prev - resumen_prev_agr["Ultima_Prevision"]
@@ -1594,6 +1607,7 @@ else:
             resumen_prev_agr["Última previsión"] = (
                 resumen_prev_agr["Ultima_Prevision"].dt.strftime("%Y-%m-%d")
             )
+            resumen_prev_agr["Kg_Acumulados"] = resumen_prev_agr["Kg_Acumulados"].round(0)
 
             df_sin_prev_7d = (
                 resumen_prev_agr[resumen_prev_agr["Días sin previsión"] > 7]
