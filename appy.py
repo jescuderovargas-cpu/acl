@@ -1751,7 +1751,7 @@ else:
         ]
         if c in df.columns
     ]
-        with st.expander("Detalle de previsiones", expanded=False):
+    with st.expander("Detalle de previsiones", expanded=False):
         busqueda_prev = st.text_input(
             "Buscar en el detalle",
             placeholder="Escribe nombre, producto, responsable, ubicación...",
