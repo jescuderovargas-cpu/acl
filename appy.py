@@ -575,7 +575,7 @@ try:
                     })
 except Exception:
     pass
-]
+
 
 # Filtrar las que el Coordinador ya ha dado por controladas en esta sesión
 alertas_pendientes = [
