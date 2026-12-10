@@ -110,7 +110,7 @@ FUENTES = {
         "archivo_local": "Tecnicos.xlsx",
         "secreto": "gcp_service_account",
     },
-    "Producción y Confección (Hoja1)": {
+    "Producción": {
         "file_id": "11snS_ZAfyZY7ZMnTOe2QwvbXNYGTN8hl",
         "pestana": "Hoja1",
         "formato": "xlsx_drive",
@@ -1120,7 +1120,7 @@ if cfg["tipo"] == "visitas":
 # ---------------------------------------------------------
 elif cfg["tipo"] == "produccion":
     df = limpiar_produccion(df_raw)
-    st.title("Cuadro de Mandos — Producción y Confección")
+    st.title("Cuadro de Mandos Producción")
     st.caption("Coste medio de mano de obra, estimado y desviaciones")
 
     col_familia = buscar_columna(df, ["FAMILIA", "GÉNERO", "PRODUCTO", "ARTÍCULO", "GENERO"])
