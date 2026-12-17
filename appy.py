@@ -2409,4 +2409,4 @@ def _construir_contexto_chat() -> dict:
             resumen["total_kg_confeccionados"] = round(float(df_p["TOTAL KG CONFECCIONADOS"].sum()), 2)
         if "TOTAL IMPORTES" in df_p.columns:
             resumen["total_importes"] = round(float(df_p["TOTAL IMPORTES"].sum()), 2)
-            if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 
+            if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 0:
