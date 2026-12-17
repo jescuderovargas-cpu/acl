@@ -499,12 +499,11 @@ FUENTES = {
     "Muestreos": {
         "file_id": "1_7s36DfJ6WbwXWLfegjcFviqKT42GnbG",
         "pestana": "Sheet",
-        "formato": "xlsx_drive",
+        "formato": "gsheet",
         "tipo": "muestreos",
         "archivo_local": "muestreos.xls",
         "secreto": "gcp_service_account",
     },
-
 }
 
 
@@ -621,8 +620,13 @@ def cargar_hoja_inteligente(
             if "not be an Office file" not in msg and "Use the Drive API" not in msg:
                 raise
 
-    fh = descargar_xlsx_bytes(file_id, secreto_key=secreto_key)
-    return pd.read_excel(fh, sheet_name=pestana)
+    try:
+        fh = descargar_xlsx_bytes(file_id, secreto_key=secreto_key)
+        return pd.read_excel(fh, sheet_name=pestana)
+    except ImportError:
+        cliente = conectar_gsheets(secreto_key)
+        ws = cliente.open_by_key(file_id).worksheet(pestana)
+        return pd.DataFrame(ws.get_all_records())
 
 
 # ---------------------------------------------------------
@@ -2425,8 +2429,3 @@ else:
         # Si estamos usando Fecha_ (día de entrega), no contar entregas futuras como "días transcurridos"
         hoy_norm = pd.Timestamp.today().normalize()
         if col_fecha_reg == "Fecha_":
-            df_base_prev = df_base_prev[df_base_prev["_fecha_ref_calc"] <= hoy_norm].copy()
-
-        if not df_base_prev.empty:
-            if "Kg" in df_base_prev.columns:
-                df_base_prev["_kg_num"]
