@@ -10,6 +10,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from datetime import date
 import json
+import re
 from google import genai
 
 # ---------------------------------------------------------
@@ -495,6 +496,14 @@ FUENTES = {
         "archivo_local": "SEGUIMIENTO RESPONSABLES REINICIO TAREAS IMPORTANTES 10 12 2026.xlsx",
         "secreto": "gcp_service_account",
     },
+    "Muestreos": {
+        "file_id": "PEGA_AQUI_EL_ID_DE_DRIVE",
+        "pestana": "Sheet",
+        "formato": "xlsx_drive",
+        "tipo": "muestreos",
+        "archivo_local": "muestreos.xls",
+        "secreto": "gcp_service_account",
+    },
 }
 
 
@@ -797,6 +806,69 @@ def limpiar_entregas(df_raw: pd.DataFrame) -> pd.DataFrame:
         if col in df.columns:
             df[col] = df[col].astype(str).str.strip()
             df.loc[df[col].isin(["nan", "None", ""]), col] = None
+
+    return df
+
+
+def limpiar_muestreos(df_raw: pd.DataFrame) -> pd.DataFrame:
+    df = df_raw.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+
+    if "Recepcion" in df.columns:
+        rec_str = df["Recepcion"].astype(str).str.strip().str.upper()
+
+        def _map_serie(r: str) -> str | None:
+            if r.startswith("RCC"):
+                return "RCC (La Cañada)"
+            if r.startswith("RCE"):
+                return "RCE (El Ejido)"
+            if r.startswith("RC"):
+                return "RC (ACL)"
+            return None
+
+        df["SerieRecepcion"] = rec_str.apply(_map_serie)
+        df = df[df["SerieRecepcion"].notna()].copy()
+    else:
+        df["SerieRecepcion"] = "Sin serie"
+
+    def _map_tipo_clasif(c) -> str:
+        if pd.isna(c):
+            return "Otros"
+        s = str(c).upper()
+        if "DESTRIO" in s or "DESTRÍO" in s:
+            return "Destrío"
+        if "MALLA" in s:
+            return "Malla"
+        if "GRANEL" in s:
+            return "Granel"
+        if re.search(r"\bII\b", s):
+            return "II"
+        return "Otros"
+
+    if "clasificacion" in df.columns:
+        df["TipoClasif"] = df["clasificacion"].apply(_map_tipo_clasif)
+    else:
+        df["TipoClasif"] = "Otros"
+
+    col_fecha = buscar_columna(df, ["FechaRecepcion", "FECHA", "Fecha"])
+    if col_fecha:
+        df["FechaRecepcion"] = pd.to_datetime(df[col_fecha], errors="coerce", dayfirst=True)
+        df = df.dropna(subset=["FechaRecepcion"]).sort_values("FechaRecepcion", ascending=False)
+
+    col_sem = buscar_columna(df, ["FechaRecepcion_Semana", "Semana", "SEMANA"])
+    if col_sem:
+        df["Semana"] = pd.to_numeric(df[col_sem], errors="coerce")
+
+    for col_num in ["KilosTotales", "Porcentaje", "mediaperiodo", "Desviacion"]:
+        if col_num in df.columns:
+            df[col_num] = limpiar_numero_es(df[col_num])
+    if "KilosTotales" not in df.columns:
+        df["KilosTotales"] = 0.0
+
+    for col_txt in ["Recepcion", "NombreArticulo", "clasificacion", "NombreProveedor", "Partida"]:
+        if col_txt in df.columns:
+            df[col_txt] = df[col_txt].astype(str).str.strip()
+            df.loc[df[col_txt].isin(["nan", "None", ""]), col_txt] = None
 
     return df
 
@@ -2010,6 +2082,220 @@ elif cfg["tipo"] == "produccion":
 
 
 # ---------------------------------------------------------
+# 6B. VISTA MUESTREOS (RCC / RC / RCE)
+# ---------------------------------------------------------
+elif cfg["tipo"] == "muestreos":
+    df = limpiar_muestreos(df_raw)
+    st.title("Cuadro de Mandos Muestreos")
+    st.caption("Recepciones RCC (La Cañada), RC (ACL) y RCE (El Ejido)")
+
+    with st.expander("Filtros", expanded=True):
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            series_disp = sorted(df["SerieRecepcion"].dropna().unique())
+            series_sel = st.multiselect(
+                "Serie de recepción",
+                options=series_disp,
+                default=series_disp,
+                key="mues_serie_rec",
+            )
+            if series_sel:
+                df = df[df["SerieRecepcion"].isin(series_sel)]
+
+        with f2:
+            arts_disp = (
+                sorted(df["NombreArticulo"].dropna().unique())
+                if "NombreArticulo" in df.columns
+                else []
+            )
+            arts_sel = st.multiselect(
+                "Nombre de artículo",
+                options=arts_disp,
+                default=[],
+                placeholder="Todos los artículos",
+                key="mues_nombre_articulo",
+            )
+            if arts_sel:
+                df = df[df["NombreArticulo"].isin(arts_sel)]
+
+        with f3:
+            provs_disp = (
+                sorted(df["NombreProveedor"].dropna().unique())
+                if "NombreProveedor" in df.columns
+                else []
+            )
+            provs_sel = st.multiselect(
+                "Nombre de proveedor",
+                options=provs_disp,
+                default=[],
+                placeholder="Todos los proveedores",
+                key="mues_nombre_proveedor",
+            )
+            if provs_sel:
+                df = df[df["NombreProveedor"].isin(provs_sel)]
+
+        f4, f5 = st.columns(2)
+        with f4:
+            tipos_disp = sorted(df["TipoClasif"].dropna().unique())
+            tipos_sel = st.multiselect(
+                "Clasificación (Malla / Granel / Destrío / II)",
+                options=tipos_disp,
+                default=[],
+                placeholder="Todas las clasificaciones",
+                key="mues_tipo_clasif",
+            )
+            if tipos_sel:
+                df = df[df["TipoClasif"].isin(tipos_sel)]
+
+        with f5:
+            min_kg_prov = st.number_input(
+                "Mínimo de kg para ranking de proveedores",
+                min_value=0,
+                max_value=500000,
+                value=5000,
+                step=1000,
+                key="mues_min_kg_prov",
+            )
+
+    st.caption(f"Registros filtrados: {len(df):,}")
+    if df.empty:
+        st.warning("No hay muestreos que coincidan con los filtros seleccionados.")
+        st.stop()
+
+    total_kg = df["KilosTotales"].sum()
+    kg_malla = df.loc[df["TipoClasif"] == "Malla", "KilosTotales"].sum()
+    kg_granel = df.loc[df["TipoClasif"] == "Granel", "KilosTotales"].sum()
+    kg_destrio = df.loc[df["TipoClasif"] == "Destrío", "KilosTotales"].sum()
+    kg_ii = df.loc[df["TipoClasif"] == "II", "KilosTotales"].sum()
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Total Kilos", f"{total_kg:,.0f} kg")
+    k2.metric("Malla", f"{kg_malla:,.0f} kg", f"{(kg_malla / total_kg * 100):.1f}%" if total_kg > 0 else "0%")
+    k3.metric("Granel", f"{kg_granel:,.0f} kg", f"{(kg_granel / total_kg * 100):.1f}%" if total_kg > 0 else "0%")
+    k4.metric("Destrío", f"{kg_destrio:,.0f} kg", f"{(kg_destrio / total_kg * 100):.1f}%" if total_kg > 0 else "0%")
+    k5.metric("II (Segunda)", f"{kg_ii:,.0f} kg", f"{(kg_ii / total_kg * 100):.1f}%" if total_kg > 0 else "0%")
+
+    st.divider()
+
+    prov_res = pd.DataFrame()
+    if "NombreProveedor" in df.columns and df["NombreProveedor"].notna().any():
+        df_p_base = df.dropna(subset=["NombreProveedor"]).copy()
+        prov_res = df_p_base.groupby("NombreProveedor", as_index=False).agg(
+            Registros=("KilosTotales", "count"),
+            Kg_Total=("KilosTotales", "sum"),
+            Kg_Destrio=("KilosTotales", lambda s: s[df_p_base.loc[s.index, "TipoClasif"] == "Destrío"].sum()),
+            Kg_II=("KilosTotales", lambda s: s[df_p_base.loc[s.index, "TipoClasif"] == "II"].sum()),
+            Kg_Malla=("KilosTotales", lambda s: s[df_p_base.loc[s.index, "TipoClasif"] == "Malla"].sum()),
+            Kg_Granel=("KilosTotales", lambda s: s[df_p_base.loc[s.index, "TipoClasif"] == "Granel"].sum()),
+        )
+        prov_res["% Destrío"] = (
+            (prov_res["Kg_Destrio"] / prov_res["Kg_Total"] * 100)
+            .where(prov_res["Kg_Total"] > 0, 0.0)
+        )
+        prov_res["% Destrío + II"] = (
+            ((prov_res["Kg_Destrio"] + prov_res["Kg_II"]) / prov_res["Kg_Total"] * 100)
+            .where(prov_res["Kg_Total"] > 0, 0.0)
+        )
+
+        prov_rank = prov_res[prov_res["Kg_Total"] >= min_kg_prov].copy()
+        if prov_rank.empty:
+            prov_rank = prov_res.copy()
+
+        mejores_prov = prov_rank.sort_values(
+            ["% Destrío + II", "Kg_Total"], ascending=[True, False]
+        ).head(10)
+        peores_prov = prov_rank.sort_values(
+            ["% Destrío + II", "Kg_Total"], ascending=[False, False]
+        ).head(10)
+
+        st.subheader(f"Mejores y peores proveedores (criterio: % Destrío + II, mín. {min_kg_prov:,.0f} kg)")
+        c_best, c_worst = st.columns(2)
+
+        with c_best:
+            st.markdown("**Top 10 Mejores proveedores (menor % Destrío + II)**")
+            st.dataframe(
+                mejores_prov[
+                    ["NombreProveedor", "Kg_Total", "% Destrío", "% Destrío + II", "Kg_Destrio", "Kg_II"]
+                ].style.format({
+                    "Kg_Total": "{:,.0f}",
+                    "% Destrío": "{:.2f}%",
+                    "% Destrío + II": "{:.2f}%",
+                    "Kg_Destrio": "{:,.0f}",
+                    "Kg_II": "{:,.0f}",
+                }),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with c_worst:
+            st.markdown("**Top 10 Peores proveedores (mayor % Destrío + II)**")
+            st.dataframe(
+                peores_prov[
+                    ["NombreProveedor", "Kg_Total", "% Destrío", "% Destrío + II", "Kg_Destrio", "Kg_II"]
+                ].style.format({
+                    "Kg_Total": "{:,.0f}",
+                    "% Destrío": "{:.2f}%",
+                    "% Destrío + II": "{:.2f}%",
+                    "Kg_Destrio": "{:,.0f}",
+                    "Kg_II": "{:,.0f}",
+                }),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    st.divider()
+    g1, g2 = st.columns(2)
+    with g1:
+        res_serie = df.groupby(["SerieRecepcion", "TipoClasif"], as_index=False)["KilosTotales"].sum()
+        if HAS_PLOTLY:
+            fig_s = px.bar(
+                res_serie,
+                x="SerieRecepcion",
+                y="KilosTotales",
+                color="TipoClasif",
+                barmode="stack",
+                title="Kilos por serie de recepción y clasificación",
+                labels={"SerieRecepcion": "Serie de recepción", "KilosTotales": "Kilos"},
+            )
+            render_plotly_responsive(fig_s, height=330)
+        else:
+            st.bar_chart(res_serie.pivot(index="SerieRecepcion", columns="TipoClasif", values="KilosTotales").fillna(0))
+
+    with g2:
+        if not prov_res.empty:
+            top_kg_prov = prov_res.sort_values("Kg_Total", ascending=False).head(10)
+            if HAS_PLOTLY:
+                fig_p = px.bar(
+                    top_kg_prov.sort_values("Kg_Total", ascending=True),
+                    x="Kg_Total",
+                    y="NombreProveedor",
+                    orientation="h",
+                    text_auto=".2s",
+                    title="Top 10 proveedores por kilos totales",
+                    labels={"NombreProveedor": "", "Kg_Total": "Kilos totales"},
+                )
+                render_plotly_responsive(fig_p, height=330, rotar_x=False)
+            else:
+                st.bar_chart(top_kg_prov.set_index("NombreProveedor")["Kg_Total"])
+
+    with st.expander("Detalle de muestreos filtrados", expanded=False):
+        busq_m = st.text_input("Buscar en el detalle", key="buscador_detalle_muestreos").strip()
+        cols_m = [
+            c for c in [
+                "FechaRecepcion", "Semana", "SerieRecepcion", "Recepcion", "Partida",
+                "NombreArticulo", "TipoClasif", "clasificacion", "NombreProveedor",
+                "KilosTotales", "Porcentaje", "mediaperiodo", "Desviacion"
+            ]
+            if c in df.columns
+        ]
+        df_det = df[cols_m].copy()
+        if busq_m:
+            mask_m = df_det.astype(str).apply(lambda c: c.str.contains(busq_m, case=False, na=False, regex=False)).any(axis=1)
+            df_det = df_det[mask_m]
+        st.dataframe(df_det, use_container_width=True, hide_index=True)
+
+
+# ---------------------------------------------------------
 # 7. VISTA C: PREVISIONES / ENTREGAS
 # ---------------------------------------------------------
 else:
@@ -2142,286 +2428,4 @@ else:
 
         if not df_base_prev.empty:
             if "Kg" in df_base_prev.columns:
-                df_base_prev["_kg_num"] = pd.to_numeric(
-                    df_base_prev["Kg"], errors="coerce"
-                ).fillna(0.0)
-                agg_kg = ("_kg_num", "sum")
-            else:
-                agg_kg = ("_fecha_ref_calc", "count")
-
-            fecha_ref_prev = hoy_norm
-
-            resumen_prev_agr = (
-                df_base_prev.groupby("_agr_limpio", as_index=False)
-                .agg(
-                    Ultima_Prevision=("_fecha_ref_calc", "max"),
-                    Previsiones=("_fecha_ref_calc", "count"),
-                    Kg_Acumulados=agg_kg,
-                    Producto=(
-                        "Producto",
-                        lambda s: s.dropna().iloc[-1]
-                        if "Producto" in df_base_prev.columns and s.notna().any()
-                        else "-",
-                    ),
-                    Responsable=(
-                        "Responsable",
-                        lambda s: s.dropna().iloc[-1]
-                        if "Responsable" in df_base_prev.columns and s.notna().any()
-                        else "-",
-                    ),
-                )
-                .rename(columns={"_agr_limpio": col_agr_prev})
-            )
-            resumen_prev_agr["Días sin previsión"] = (
-                fecha_ref_prev - resumen_prev_agr["Ultima_Prevision"]
-            ).dt.days
-            resumen_prev_agr["Última previsión"] = (
-                resumen_prev_agr["Ultima_Prevision"].dt.strftime("%Y-%m-%d")
-            )
-            resumen_prev_agr["Kg_Acumulados"] = resumen_prev_agr["Kg_Acumulados"].round(0)
-
-            df_sin_prev_7d = (
-                resumen_prev_agr[resumen_prev_agr["Días sin previsión"] > 7]
-                .sort_values("Días sin previsión", ascending=False)
-                .reset_index(drop=True)
-            )
-
-            if not df_sin_prev_7d.empty:
-                st.warning(
-                    f"Aviso: {len(df_sin_prev_7d)} agricultor(es) de la campaña llevan más de 7 días sin previsión."
-                )
-                cols_sin_prev = [
-                    c
-                    for c in [
-                        col_agr_prev,
-                        "Responsable",
-                        "Producto",
-                        "Última previsión",
-                        "Días sin previsión",
-                        "Previsiones",
-                        "Kg_Acumulados",
-                    ]
-                    if c in df_sin_prev_7d.columns
-                ]
-                with st.expander(
-                    "Agricultores con más de 7 días sin previsión", expanded=False
-                ):
-                    st.dataframe(
-                        df_sin_prev_7d[cols_sin_prev].rename(
-                            columns={"Kg_Acumulados": "Kg previstos"}
-                        ),
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-
-
-    st.divider()
-
-    if "Fecha_" in df.columns and "Kg" in df.columns and "Producto" in df.columns:
-        c_g1, c_g2 = st.columns(2)
-        with c_g1:
-            granularidad_prev = st.radio(
-                "Agrupación temporal",
-                options=["Semana", "Día"],
-                horizontal=True,
-                index=0,
-            )
-        with c_g2:
-            modo_barras = st.radio(
-                "Tipo de barras",
-                options=["Total por producto", "Desglosado por periodo"],
-                horizontal=True,
-                index=0,
-            )
-
-        if granularidad_prev == "Día":
-            df["Periodo_prev"] = df["Fecha_"].dt.strftime("%Y-%m-%d")
-            etiqueta_per = "Día"
-        else:
-            df["Periodo_prev"] = df["Fecha_"].dt.to_period("W").apply(
-                lambda r: r.start_time.strftime("%Y-%m-%d")
-            )
-            etiqueta_per = "Semana (inicio)"
-
-        df_prod_base = df.dropna(subset=["Producto"]).copy()
-
-        if modo_barras == "Total por producto":
-            df_prev_graf = (
-                df_prod_base.groupby("Producto", as_index=False)["Kg"]
-                .sum()
-                .sort_values("Kg", ascending=False)
-            )
-            if HAS_PLOTLY:
-                fig_prev = px.bar(
-                    df_prev_graf,
-                    x="Producto",
-                    y="Kg",
-                    text_auto=".2s",
-                    title=f"Kg previstos por producto ({granularidad_prev.lower()})",
-                    labels={"Producto": "Producto", "Kg": "Kg previstos"},
-                )
-                render_plotly_responsive(fig_prev, height=330)
-            else:
-                st.subheader(f"Kg previstos por producto ({granularidad_prev.lower()})")
-                st.bar_chart(df_prev_graf.set_index("Producto")["Kg"])
-        else:
-            df_prev_graf = (
-                df_prod_base.groupby(["Producto", "Periodo_prev"], as_index=False)["Kg"]
-                .sum()
-                .sort_values(["Kg", "Periodo_prev"], ascending=[False, True])
-            )
-            if HAS_PLOTLY:
-                fig_prev_desg = px.bar(
-                    df_prev_graf,
-                    x="Producto",
-                    y="Kg",
-                    color="Periodo_prev",
-                    barmode="group",
-                    title=f"Kg previstos por producto y {granularidad_prev.lower()}",
-                    labels={"Producto": "Producto", "Kg": "Kg previstos", "Periodo_prev": etiqueta_per},
-                )
-                render_plotly_responsive(fig_prev_desg, height=340)
-            else:
-                st.subheader(f"Kg previstos por producto y {granularidad_prev.lower()}")
-                piv_prev = df_prev_graf.pivot(
-                    index="Producto", columns="Periodo_prev", values="Kg"
-                ).fillna(0)
-                st.bar_chart(piv_prev)
-
-        DIAS_SEMANA_ES = {
-        0: "Lunes",
-        1: "Martes",
-        2: "Miércoles",
-        3: "Jueves",
-        4: "Viernes",
-        5: "Sábado",
-        6: "Domingo",
-    }
-
-    cols_visibles = [
-        c for c in [
-            "Fecha_", "dia_semana", "Producto", "Kg", "Semana", "Nombre",
-            "Responsable", "Gestion", "Calibre", "Campaña", "Ubicacion", "Observaciones"
-        ]
-        if c in df.columns
-    ]
-    with st.expander("Detalle de previsiones", expanded=False):
-        busqueda_prev = st.text_input(
-            "Buscar en el detalle",
-            placeholder="Escribe nombre, producto, responsable, ubicación o día...",
-            key="buscador_detalle_previsiones",
-        ).strip()
-
-        df_detalle_prev = df[cols_visibles].copy()
-
-        if "Fecha_" in df_detalle_prev.columns:
-            fechas_dt = pd.to_datetime(df_detalle_prev["Fecha_"], errors="coerce")
-            df_detalle_prev["Fecha_"] = fechas_dt.dt.date
-
-            if "dia_semana" not in df_detalle_prev.columns:
-                df_detalle_prev.insert(
-                    df_detalle_prev.columns.get_loc("Fecha_") + 1,
-                    "dia_semana",
-                    fechas_dt.dt.dayofweek.map(DIAS_SEMANA_ES).fillna(""),
-                )
-
-        if busqueda_prev:
-            mask_busqueda = (
-                df_detalle_prev.astype(str)
-                .apply(lambda col: col.str.contains(busqueda_prev, case=False, na=False, regex=False))
-                .any(axis=1)
-            )
-            df_detalle_prev = df_detalle_prev[mask_busqueda]
-
-        st.caption(f"Mostrando {len(df_detalle_prev):,} de {len(df):,} registros")
-        st.dataframe(
-            df_detalle_prev,
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "Fecha_": st.column_config.DateColumn("Fecha_", format="DD/MM/YYYY"),
-                "dia_semana": st.column_config.TextColumn("Día de la semana"),
-            },
-        )
-
-
-# ---------------------------------------------------------
-# 4.6 CHAT CON EL AGENTE OPERATIVO (GEMINI)
-# ---------------------------------------------------------
-if "mensajes_agente" not in st.session_state:
-    st.session_state["mensajes_agente"] = []
-
-
-def _construir_contexto_chat() -> dict:
-    resumen: dict = {
-        "fuente_activa": fuente_seleccionada,
-        "tipo_fuente_activa": cfg.get("tipo"),
-        "filas_fuente_activa": len(df_raw),
-        "columnas_fuente_activa": list(df_raw.columns),
-    }
-
-    if cfg.get("tipo") == "visitas":
-        df_v = limpiar_visitas(df_raw)
-        col_tec = buscar_columna(df_v, ["Técnico/a", "Tecnico/a", "Técnico", "Tecnico"])
-        col_agr = buscar_columna(df_v, ["Agricultor/a", "Agricultor", "Nombre"])
-        col_cult = buscar_columna(df_v, ["Género", "Genero", "Cultivo", "Producto"])
-        col_anot = buscar_columna(df_v, ["Anotaciones", "Observaciones", "Comentarios", "Notas"])
-
-        if "Fecha" in df_v.columns and not df_v.empty:
-            f_max = pd.to_datetime(df_v["Fecha"], errors="coerce").max()
-            resumen["fecha_max_visitas"] = f_max.strftime("%d/%m/%Y") if pd.notna(f_max) else None
-            ult_7d = df_v[pd.to_datetime(df_v["Fecha"], errors="coerce") >= (f_max - pd.Timedelta(days=7))]
-            resumen["visitas_ultimos_7d"] = len(ult_7d)
-            if col_tec and not ult_7d.empty:
-                resumen["visitas_7d_por_tecnico"] = ult_7d[col_tec].value_counts().head(15).to_dict()
-            if col_cult and not ult_7d.empty:
-                resumen["visitas_7d_por_cultivo"] = ult_7d[col_cult].value_counts().head(15).to_dict()
-            if col_anot and not ult_7d.empty:
-                anot_muestra = []
-                for _, r in ult_7d.dropna(subset=[col_anot]).head(25).iterrows():
-                    anot_muestra.append({
-                        "fecha": pd.to_datetime(r["Fecha"]).strftime("%d/%m/%Y") if pd.notna(r["Fecha"]) else "",
-                        "tecnico": r[col_tec] if col_tec else "",
-                        "agricultor": r[col_agr] if col_agr else "",
-                        "cultivo": r[col_cult] if col_cult else "",
-                        "nota": str(r[col_anot])[:220],
-                    })
-                resumen["anotaciones_recientes"] = anot_muestra
-
-    elif cfg.get("tipo") == "entregas":
-        df_e = limpiar_entregas(df_raw)
-        col_agr = buscar_columna(df_e, ["Nombre", "Agricultor", "Agricultor/a", "Productor"])
-        col_resp = buscar_columna(df_e, ["Responsable", "Comercial"])
-        if "Fecha_" in df_e.columns and not df_e.empty:
-            f_max = pd.to_datetime(df_e["Fecha_"], errors="coerce").max()
-            resumen["fecha_max_previsiones"] = f_max.strftime("%d/%m/%Y") if pd.notna(f_max) else None
-        if col_agr:
-            resumen["agricultores_unicos"] = int(df_e[col_agr].nunique())
-        if col_resp:
-            resumen["entregas_por_responsable"] = df_e[col_resp].value_counts().head(15).to_dict()
-        for col_num in ["Kg", "Kg_Entregados", "Dif_Kg"]:
-            if col_num in df_e.columns:
-                resumen[f"suma_{col_num}"] = round(float(df_e[col_num].sum()), 2)
-
-    elif cfg.get("tipo") == "produccion":
-        df_p = limpiar_produccion(df_raw)
-        if "TOTAL KG CONFECCIONADOS" in df_p.columns:
-            resumen["total_kg_confeccionados"] = round(float(df_p["TOTAL KG CONFECCIONADOS"].sum()), 2)
-        if "TOTAL IMPORTES" in df_p.columns:
-            resumen["total_importes"] = round(float(df_p["TOTAL IMPORTES"].sum()), 2)
-            if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 0:
-                resumen["coste_medio_eur_kg"] = round(
-                    resumen["total_importes"] / resumen["total_kg_confeccionados"], 4
-                )
-
-    if "kanban_df" in st.session_state and not st.session_state["kanban_df"].empty:
-        df_kb_ctx = st.session_state["kanban_df"]
-        resumen["kanban_total_tareas"] = int(len(df_kb_ctx))
-        resumen["kanban_por_estado"] = df_kb_ctx["ESTADO"].value_counts().to_dict() if "ESTADO" in df_kb_ctx.columns else {}
-        resumen["kanban_muestra_tareas"] = (
-            df_kb_ctx[["ID", "TEMA / ACCIÓN", "RESPONSABLE", "DEPARTAMENTO", "ESTADO"]]
-            .head(25)
-            .to_dict(orient="records")
-        )
-
-    return resumen
+                df_base_prev["_kg_num"]
