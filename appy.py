@@ -2403,10 +2403,14 @@ def _construir_contexto_chat() -> dict:
             if col_num in df_e.columns:
                 resumen[f"suma_{col_num}"] = round(float(df_e[col_num].sum()), 2)
 
-    elif cfg.get("tipo") == "produccion":
+        elif cfg.get("tipo") == "produccion":
         df_p = limpiar_produccion(df_raw)
         if "TOTAL KG CONFECCIONADOS" in df_p.columns:
             resumen["total_kg_confeccionados"] = round(float(df_p["TOTAL KG CONFECCIONADOS"].sum()), 2)
         if "TOTAL IMPORTES" in df_p.columns:
             resumen["total_importes"] = round(float(df_p["TOTAL IMPORTES"].sum()), 2)
             if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 0:
+                resumen["coste_medio_eur_kg"] = round(
+                    resumen["total_importes"] / resumen["total_kg_confeccionados"], 4
+                )
+
