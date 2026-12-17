@@ -497,13 +497,14 @@ FUENTES = {
         "secreto": "gcp_service_account",
     },
     "Muestreos": {
-        "file_id": "PEGA_AQUI_EL_ID_DE_DRIVE",
+        "file_id": "1_7s36DfJ6WbwXWLfegjcFviqKT42GnbG",
         "pestana": "Sheet",
         "formato": "xlsx_drive",
         "tipo": "muestreos",
         "archivo_local": "muestreos.xls",
         "secreto": "gcp_service_account",
     },
+
 }
 
 
