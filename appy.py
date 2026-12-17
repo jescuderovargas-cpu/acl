@@ -9,6 +9,263 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 
+from datetime import date
+import gspread
+from google.oauth2.service_account import Credentials
+import pandas as pd
+import streamlit as st
+
+# ---------------------------------------------------------
+# CONFIGURACIÓN DEL KANBAN (GOOGLE SHEETS + EXCEL INICIAL)
+# ---------------------------------------------------------
+COLUMNAS_KANBAN = [
+    "ID",
+    "TEMA / ACCIÓN",
+    "DEPARTAMENTO",
+    "RESPONSABLE",
+    "FECHA COMPROMISO",
+    "ESTADO",
+    "INCIDENCIAS / OBSERVACIONES",
+]
+
+SCOPES_KANBAN = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive.readonly",
+]
+
+# Cambia estos valores si usas otra hoja de Google Sheets o ruta local del Excel
+SHEET_KANBAN_ID = "1Sm-0JmTghLfQczZ3k-W57JNZRbH10waNQj6HVOXZdgk"
+PESTANA_KANBAN = "Tareas_Kanban"
+EXCEL_KANBAN_INICIAL = "SEGUIMIENTO RESPONSABLES REINICIO TAREAS IMPORTANTES 10 12 2026.xlsx"
+
+
+def _cliente_gspread_kanban(secreto_key: str = "gcp_service_account") -> gspread.Client:
+    info = dict(st.secrets[secreto_key])
+    creds = Credentials.from_service_account_info(info, scopes=SCOPES_KANBAN)
+    return gspread.authorize(creds)
+
+
+def cargar_tareas_kanban_excel(excel_source) -> pd.DataFrame:
+    """Lee la hoja ACL ASI ACP y extrae la tabla de tareas a partir de la fila de cabecera 'ID'."""
+    raw = pd.read_excel(excel_source, sheet_name="ACL ASI ACP", header=None)
+
+    idx_header = raw.index[
+        raw.apply(lambda r: r.astype(str).str.strip().eq("ID").any(), axis=1)
+    ].tolist()
+    if not idx_header:
+        return pd.DataFrame(columns=COLUMNAS_KANBAN)
+
+    h_row = idx_header[0]
+    headers = [str(c).strip() if pd.notna(c) else f"Col_{i}" for i, c in enumerate(raw.iloc[h_row])]
+    df = raw.iloc[h_row + 1 :].copy()
+    df.columns = headers
+
+    df["_id_num"] = pd.to_numeric(df["ID"], errors="coerce")
+    df = df.dropna(subset=["_id_num"]).copy()
+    df["ID"] = df["_id_num"].astype(int)
+
+    for col in COLUMNAS_KANBAN:
+        if col not in df.columns:
+            df[col] = ""
+
+    for col in ["TEMA / ACCIÓN", "DEPARTAMENTO", "RESPONSABLE", "ESTADO", "INCIDENCIAS / OBSERVACIONES"]:
+        df[col] = df[col].fillna("").astype(str).str.strip()
+
+    df["FECHA COMPROMISO"] = pd.to_datetime(df["FECHA COMPROMISO"], errors="coerce")
+    df["ESTADO"] = df["ESTADO"].replace({
+        "pendiente": "Pendiente",
+        "en curso": "En curso",
+        "terminado": "Terminado",
+        "": "Pendiente",
+    })
+    return df[COLUMNAS_KANBAN].reset_index(drop=True)
+
+
+def cargar_kanban_desde_sheet(
+    sheet_id: str = SHEET_KANBAN_ID,
+    pestana: str = PESTANA_KANBAN,
+    fallback_excel_path: str | None = EXCEL_KANBAN_INICIAL,
+    secreto_key: str = "gcp_service_account",
+) -> pd.DataFrame:
+    """Carga las tareas desde Google Sheets; si no existe la pestaña o está vacía, usa el Excel inicial."""
+    try:
+        gc = _cliente_gspread_kanban(secreto_key)
+        sh = gc.open_by_key(sheet_id)
+        ws = sh.worksheet(pestana)
+        registros = ws.get_all_records()
+        if registros:
+            df = pd.DataFrame(registros)
+            for col in COLUMNAS_KANBAN:
+                if col not in df.columns:
+                    df[col] = ""
+            df["ID"] = pd.to_numeric(df["ID"], errors="coerce").fillna(0).astype(int)
+            df["FECHA COMPROMISO"] = pd.to_datetime(df["FECHA COMPROMISO"], errors="coerce")
+            for col in ["TEMA / ACCIÓN", "DEPARTAMENTO", "RESPONSABLE", "ESTADO", "INCIDENCIAS / OBSERVACIONES"]:
+                df[col] = df[col].fillna("").astype(str).str.strip()
+            df["ESTADO"] = df["ESTADO"].replace({"": "Pendiente"})
+            return df[COLUMNAS_KANBAN].reset_index(drop=True)
+    except gspread.WorksheetNotFound:
+        pass
+    except Exception as e:
+        st.warning(f"No se pudo leer Google Sheets ({pestana}), intentando Excel inicial: {e}")
+
+    if fallback_excel_path:
+        try:
+            return cargar_tareas_kanban_excel(fallback_excel_path)
+        except Exception as e:
+            st.error(f"No se pudo leer el Excel inicial '{fallback_excel_path}': {e}")
+
+    return pd.DataFrame(columns=COLUMNAS_KANBAN)
+
+
+def guardar_kanban_en_sheet(
+    df_kanban: pd.DataFrame,
+    sheet_id: str = SHEET_KANBAN_ID,
+    pestana: str = PESTANA_KANBAN,
+    secreto_key: str = "gcp_service_account",
+) -> None:
+    """Crea (si no existe) y sobrescribe la pestaña de tareas en Google Sheets."""
+    gc = _cliente_gspread_kanban(secreto_key)
+    sh = gc.open_by_key(sheet_id)
+    try:
+        ws = sh.worksheet(pestana)
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=pestana, rows=200, cols=len(COLUMNAS_KANBAN))
+
+    df_out = df_kanban.copy()
+    for col in COLUMNAS_KANBAN:
+        if col not in df_out.columns:
+            df_out[col] = ""
+
+    df_out["ID"] = pd.to_numeric(df_out["ID"], errors="coerce").fillna(0).astype(int)
+    df_out["FECHA COMPROMISO"] = (
+        pd.to_datetime(df_out["FECHA COMPROMISO"], errors="coerce")
+        .dt.strftime("%Y-%m-%d")
+        .fillna("")
+    )
+    for col in ["TEMA / ACCIÓN", "DEPARTAMENTO", "RESPONSABLE", "ESTADO", "INCIDENCIAS / OBSERVACIONES"]:
+        df_out[col] = df_out[col].fillna("").astype(str)
+
+    filas = [COLUMNAS_KANBAN] + df_out[COLUMNAS_KANBAN].values.tolist()
+    ws.clear()
+    ws.update(range_name="A1", values=filas)
+
+
+def render_kanban_tareas(
+    sheet_id: str = SHEET_KANBAN_ID,
+    pestana: str = PESTANA_KANBAN,
+    excel_inicial: str | None = EXCEL_KANBAN_INICIAL,
+) -> None:
+    """Renderiza el tablero Kanban completo con filtros, métricas, movimiento de estado y guardado."""
+    if "kanban_df" not in st.session_state:
+        st.session_state["kanban_df"] = cargar_kanban_desde_sheet(
+            sheet_id=sheet_id,
+            pestana=pestana,
+            fallback_excel_path=excel_inicial,
+        )
+
+    df_k = st.session_state["kanban_df"].copy()
+
+    col_t, col_save, col_reload = st.columns([4, 2, 1.5])
+    with col_t:
+        st.subheader("Tablero Kanban · Tareas y Seguimiento de Responsables")
+    with col_save:
+        if st.button(
+            "💾 Guardar en Google Sheets",
+            key="kb_guardar_gsheet",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                guardar_kanban_en_sheet(df_k, sheet_id=sheet_id, pestana=pestana)
+                st.success("Cambios guardados en Google Sheets.")
+            except Exception as e:
+                st.error(f"No se pudo guardar en Google Sheets: {e}")
+    with col_reload:
+        if st.button("🔄 Recargar", key="kb_recargar_gsheet", use_container_width=True):
+            st.session_state["kanban_df"] = cargar_kanban_desde_sheet(
+                sheet_id=sheet_id,
+                pestana=pestana,
+                fallback_excel_path=excel_inicial,
+            )
+            st.rerun()
+
+    # Filtros superiores
+    c_resp, c_dept, c_busq = st.columns([2, 2, 2])
+    responsables = ["Todos"] + sorted(
+        {r for val in df_k["RESPONSABLE"] for r in str(val).replace("/", " ").split() if len(r) > 2}
+    )
+    departamentos = ["Todos"] + sorted([d for d in df_k["DEPARTAMENTO"].unique() if d])
+
+    with c_resp:
+        resp_sel = st.selectbox("Responsable", responsables, key="kb_resp")
+    with c_dept:
+        dept_sel = st.selectbox("Departamento", departamentos, key="kb_dept")
+    with c_busq:
+        busq = st.text_input("Buscar tema u observación", key="kb_busq").strip().lower()
+
+    mask = pd.Series(True, index=df_k.index)
+    if resp_sel != "Todos":
+        mask &= df_k["RESPONSABLE"].str.lower().str.contains(resp_sel.lower(), na=False)
+    if dept_sel != "Todos":
+        mask &= df_k["DEPARTAMENTO"] == dept_sel
+    if busq:
+        mask &= (
+            df_k["TEMA / ACCIÓN"].str.lower().str.contains(busq, na=False)
+            | df_k["INCIDENCIAS / OBSERVACIONES"].str.lower().str.contains(busq, na=False)
+        )
+
+    df_filt = df_k[mask].copy()
+    hoy = pd.Timestamp(date.today())
+    vencidas = df_filt[
+        (df_filt["ESTADO"] != "Terminado")
+        & (df_filt["FECHA COMPROMISO"].notna())
+        & (df_filt["FECHA COMPROMISO"] < hoy)
+    ]
+
+    # Métricas rápidas
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Pendientes", int((df_filt["ESTADO"] == "Pendiente").sum()))
+    m2.metric("En curso", int((df_filt["ESTADO"] == "En curso").sum()))
+    m3.metric("Terminadas", int((df_filt["ESTADO"] == "Terminado").sum()))
+    m4.metric("Vencidas (abiertas)", len(vencidas))
+
+    # Columnas Kanban
+    estados_col = ["Pendiente", "En curso", "Terminado"]
+    cols_kb = st.columns(3)
+
+    for col_ui, estado_col in zip(cols_kb, estados_col):
+        sub = df_filt[df_filt["ESTADO"] == estado_col].sort_values(
+            by=["FECHA COMPROMISO", "ID"], ascending=[True, True], na_position="last"
+        )
+        with col_ui:
+            st.markdown(f"### {estado_col} ({len(sub)})")
+            for _, row in sub.iterrows():
+                idx_real = int(row.name)
+                f_comp = row["FECHA COMPROMISO"]
+                esta_vencida = (
+                    estado_col != "Terminado"
+                    and pd.notna(f_comp)
+                    and f_comp < hoy
+                )
+                fecha_txt = f_comp.strftime("%d/%m/%Y") if pd.notna(f_comp) else "Sin fecha"
+                alerta_f = " · 🔴 Vencida" if esta_vencida else ""
+
+                with st.container(border=True):
+                    st.markdown(f"**#{int(row['ID'])} · {row['TEMA / ACCIÓN']}**")
+                    st.caption(
+                        f"**Resp:** {row['RESPONSABLE'] or '-'} | "
+                        f"**Depto:** {row['DEPARTAMENTO'] or '-'}\n"
+                        f"**Compromiso:** {fecha_txt}{alerta_f}"
+                    )
+
+                    nuevo_estado = st.selectbox(
+                        "Estado",
+                        options=estados_col,
+                        index=estados_col.index(estado_col),
+                        key=
+
+
 try:
     import plotly.express as px
     HAS_PLOTLY = True
