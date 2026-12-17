@@ -263,7 +263,53 @@ def render_kanban_tareas(
                         "Estado",
                         options=estados_col,
                         index=estados_col.index(estado_col),
-                        key=
+                        key=f"estado_kb_{int(row['ID'])}_{idx_real}",
+                        label_visibility="collapsed",
+                    )
+                    if nuevo_estado != estado_col:
+                        st.session_state["kanban_df"].loc[idx_real, "ESTADO"] = nuevo_estado
+                        st.rerun()
+
+                    if row["INCIDENCIAS / OBSERVACIONES"]:
+                        with st.expander("Incidencias / Observaciones", expanded=False):
+                            st.write(row["INCIDENCIAS / OBSERVACIONES"])
+
+    # Formulario de alta de nueva tarea/proyecto
+    with st.expander("➕ Añadir nueva tarea o proyecto", expanded=False):
+        with st.form("form_alta_tarea_pers", clear_on_submit=True):
+            c1, c2 = st.columns([3, 1])
+            tema = c1.text_input("Tema / Acción *")
+            estado = c2.selectbox("Estado", estados_col, index=0)
+
+            c3, c4, c5 = st.columns(3)
+            resp = c3.text_input("Responsable")
+            dept = c4.text_input("Departamento")
+            f_comp = c5.date_input("Fecha compromiso", value=date.today())
+
+            obs = st.text_area("Incidencias / Observaciones")
+            guardar_ya = st.checkbox("Guardar en Google Sheets al añadir", value=True)
+            enviado = st.form_submit_button("Crear tarea")
+
+            if enviado and tema.strip():
+                next_id = int(df_k["ID"].max()) + 1 if not df_k.empty else 1
+                nueva = pd.DataFrame([{
+                    "ID": next_id,
+                    "TEMA / ACCIÓN": tema.strip(),
+                    "DEPARTAMENTO": dept.strip(),
+                    "RESPONSABLE": resp.strip(),
+                    "FECHA COMPROMISO": pd.Timestamp(f_comp),
+                    "ESTADO": estado,
+                    "INCIDENCIAS / OBSERVACIONES": obs.strip(),
+                }])
+                actualizado = pd.concat([st.session_state["kanban_df"], nueva], ignore_index=True)
+                st.session_state["kanban_df"] = actualizado
+                if guardar_ya:
+                    try:
+                        guardar_kanban_en_sheet(actualizado, sheet_id=sheet_id, pestana=pestana)
+                        st.toast("Tarea creada y guardada en Google Sheets.")
+                    except Exception as e:
+                        st.warning(f"Tarea añadida en sesión, pero falló el guardado en Sheets: {e}")
+                st.rerun()
 
 
 try:
