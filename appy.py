@@ -8,12 +8,9 @@ from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
-
 from datetime import date
-import gspread
-from google.oauth2.service_account import Credentials
-import pandas as pd
-import streamlit as st
+import json
+from google import genai
 
 # ---------------------------------------------------------
 # CONFIGURACIÓN DEL KANBAN (GOOGLE SHEETS + EXCEL INICIAL)
@@ -429,6 +426,14 @@ FUENTES = {
         "archivo_local": "DB_CalidadACL.xlsx",
         "secreto": "gcp_service_account",
     },
+    "Tareas / Kanban": {
+        "file_id": "1Sm-0JmTghLfQczZ3k-W57JNZRbH10waNQj6HVOXZdgk",
+        "pestana": "Tareas_Kanban",
+        "formato": "gsheet",
+        "tipo": "kanban",
+        "archivo_local": "SEGUIMIENTO RESPONSABLES REINICIO TAREAS IMPORTANTES 10 12 2026.xlsx",
+        "secreto": "gcp_service_account",
+    },
 }
 
 
@@ -755,6 +760,14 @@ if st.sidebar.button("Cerrar sesión", use_container_width=True):
     st.session_state["autenticado"] = False
     st.rerun()
 
+if cfg.get("tipo") == "kanban":
+    render_kanban_tareas(
+        sheet_id=cfg["file_id"],
+        pestana=cfg["pestana"],
+        excel_inicial=cfg.get("archivo_local"),
+    )
+    st.stop()
+
 secreto_actual = cfg.get("secreto", "gcp_service_account")
 correo_cuenta_servicio = (
     st.secrets.get(secreto_actual, {}).get("client_email", secreto_actual)
@@ -787,129 +800,6 @@ except Exception as e:
 if df_raw.empty:
     st.warning("La hoja seleccionada no tiene datos.")
     st.stop()
-
-if "alertas_controladas" not in st.session_state:
-    st.session_state["alertas_controladas"] = set()
-
-
-def _marcar_alerta_ok(clave_alerta: str) -> None:
-    st.session_state["alertas_controladas"].add(clave_alerta)
-
-
-def _restaurar_alertas() -> None:
-    st.session_state["alertas_controladas"].clear()
-
-
-# ---------------------------------------------------------
-# 4.5 CENTRO DE ALERTAS OPERATIVAS (LINEA A LINEA)
-# ---------------------------------------------------------
-# Cada elemento de `alertas_activas` es una línea individual revisable con ✓ OK:
-# {
-#     "id": "...",
-#     "area": "Previsiones" | "Campo" | "Producción",
-#     "texto": "...",
-# }
-alertas_activas: list[dict[str, str]] = []
-
-# 1. Líneas de alerta en Previsiones (> 7 días en la última campaña)
-try:
-    cfg_prev = next((v for v in FUENTES.values() if v.get("tipo") == "entregas"), None)
-    if cfg_prev:
-        df_prev_raw = cargar_hoja_inteligente(
-            cfg_prev["file_id"],
-            cfg_prev["pestana"],
-            formato_preferido=cfg_prev.get("formato", "auto"),
-            secreto_key=cfg_prev.get("secreto", "gcp_service_account"),
-        )
-        if not df_prev_raw.empty:
-            df_prev = limpiar_entregas(df_prev_raw)
-            col_agr = buscar_columna(df_prev, ["Nombre", "Agricultor", "Agricultor/a", "Productor"])
-            col_camp = buscar_columna(df_prev, ["Campaña", "Campana"])
-            if col_agr and "Fecha_" in df_prev.columns and not df_prev.empty:
-                df_prev_sub = df_prev.dropna(subset=[col_agr, "Fecha_"]).copy()
-                df_prev_sub["_f"] = pd.to_datetime(df_prev_sub["Fecha_"], errors="coerce").dt.normalize()
-                df_prev_sub = df_prev_sub.dropna(subset=["_f"])
-
-                camp_label = "all"
-                if col_camp and df_prev_sub[col_camp].notna().any():
-                    ultima_camp_prev = (
-                        df_prev_sub.groupby(col_camp)["_f"]
-                        .max()
-                        .sort_values()
-                        .index[-1]
-                    )
-                    camp_label = str(ultima_camp_prev)
-                    df_prev_sub = df_prev_sub[df_prev_sub[col_camp] == ultima_camp_prev]
-
-                if not df_prev_sub.empty:
-                    f_ref = df_prev_sub["_f"].max()
-                    ult_prev = df_prev_sub.groupby(col_agr, as_index=False)["_f"].max()
-                    ult_prev["dias"] = (f_ref - ult_prev["_f"]).dt.days
-                    retrasados_prev = ult_prev[ult_prev["dias"] > 7].sort_values("dias", ascending=False)
-
-                    for _, fila in retrasados_prev.iterrows():
-                        agr_nombre = str(fila[col_agr]).strip()
-                        dias_num = int(fila["dias"])
-                        f_ult_str = fila["_f"].strftime("%d/%m/%Y")
-                        alertas_activas.append({
-                            "id": f"prev_7d_{camp_label}_{agr_nombre}_{f_ult_str}",
-                            "area": "Previsiones",
-                            "texto": f"**{agr_nombre}** — {dias_num} días desde última fecha prevista ({f_ult_str})",
-                        })
-except Exception:
-    pass
-
-# 2. Líneas de alerta en Campo (> 7 días sin visita en la última campaña)
-try:
-    cfg_vis = next((v for v in FUENTES.values() if v.get("tipo") == "visitas"), None)
-    if cfg_vis:
-        df_vis_raw = cargar_hoja_inteligente(
-            cfg_vis["file_id"],
-            cfg_vis["pestana"],
-            formato_preferido=cfg_vis.get("formato", "auto"),
-            secreto_key=cfg_vis.get("secreto", "gcp_service_account"),
-        )
-        if not df_vis_raw.empty:
-            df_vis = limpiar_visitas(df_vis_raw)
-            col_agr_vis = buscar_columna(df_vis, ["Agricultor/a", "Agricultor", "Nombre"])
-            col_camp_vis = buscar_columna(df_vis, ["Campaña", "Campana"])
-            if col_agr_vis and "Fecha" in df_vis.columns and not df_vis.empty:
-                df_vis_sub = df_vis.dropna(subset=[col_agr_vis, "Fecha"]).copy()
-                df_vis_sub["_f"] = pd.to_datetime(df_vis_sub["Fecha"], errors="coerce").dt.normalize()
-                df_vis_sub = df_vis_sub.dropna(subset=["_f"])
-
-                camp_vis_label = "all"
-                if col_camp_vis and df_vis_sub[col_camp_vis].notna().any():
-                    ultima_camp_vis = (
-                        df_vis_sub.groupby(col_camp_vis)["_f"]
-                        .max()
-                        .sort_values()
-                        .index[-1]
-                    )
-                    camp_vis_label = str(ultima_camp_vis)
-                    df_vis_sub = df_vis_sub[df_vis_sub[col_camp_vis] == ultima_camp_vis]
-
-                if not df_vis_sub.empty:
-                    f_vis_ref = df_vis_sub["_f"].max()
-                    ult_vis = df_vis_sub.groupby(col_agr_vis, as_index=False)["_f"].max()
-                    ult_vis["dias"] = (f_vis_ref - ult_vis["_f"]).dt.days
-                    retrasados_vis = ult_vis[ult_vis["dias"] > 7].sort_values("dias", ascending=False)
-
-                    for _, fila in retrasados_vis.iterrows():
-                        agr_nombre = str(fila[col_agr_vis]).strip()
-                        dias_num = int(fila["dias"])
-                        f_ult_str = fila["_f"].strftime("%d/%m/%Y")
-                        alertas_activas.append({
-                            "id": f"campo_7d_{camp_vis_label}_{agr_nombre}_{f_ult_str}",
-                            "area": "Campo",
-                            "texto": f"**{agr_nombre}** — {dias_num} días sin visita (última: {f_ult_str})",
-                        })
-except Exception:
-    pass
-
-alertas_pendientes = [
-    a for a in alertas_activas if a["id"] not in st.session_state["alertas_controladas"]
-]
 
 if "alertas_controladas" not in st.session_state:
     st.session_state["alertas_controladas"] = set()
@@ -2393,3 +2283,139 @@ else:
             },
         )
 
+
+# ---------------------------------------------------------
+# 4.6 CHAT CON EL AGENTE OPERATIVO (GEMINI)
+# ---------------------------------------------------------
+if "mensajes_agente" not in st.session_state:
+    st.session_state["mensajes_agente"] = []
+
+
+def _construir_contexto_chat() -> dict:
+    resumen: dict = {
+        "fuente_activa": fuente_seleccionada,
+        "tipo_fuente_activa": cfg.get("tipo"),
+        "filas_fuente_activa": len(df_raw),
+        "columnas_fuente_activa": list(df_raw.columns),
+    }
+
+    if cfg.get("tipo") == "visitas":
+        df_v = limpiar_visitas(df_raw)
+        col_tec = buscar_columna(df_v, ["Técnico/a", "Tecnico/a", "Técnico", "Tecnico"])
+        col_agr = buscar_columna(df_v, ["Agricultor/a", "Agricultor", "Nombre"])
+        col_cult = buscar_columna(df_v, ["Género", "Genero", "Cultivo", "Producto"])
+        col_anot = buscar_columna(df_v, ["Anotaciones", "Observaciones", "Comentarios", "Notas"])
+
+        if "Fecha" in df_v.columns and not df_v.empty:
+            f_max = pd.to_datetime(df_v["Fecha"], errors="coerce").max()
+            resumen["fecha_max_visitas"] = f_max.strftime("%d/%m/%Y") if pd.notna(f_max) else None
+            ult_7d = df_v[pd.to_datetime(df_v["Fecha"], errors="coerce") >= (f_max - pd.Timedelta(days=7))]
+            resumen["visitas_ultimos_7d"] = len(ult_7d)
+            if col_tec and not ult_7d.empty:
+                resumen["visitas_7d_por_tecnico"] = ult_7d[col_tec].value_counts().head(15).to_dict()
+            if col_cult and not ult_7d.empty:
+                resumen["visitas_7d_por_cultivo"] = ult_7d[col_cult].value_counts().head(15).to_dict()
+            if col_anot and not ult_7d.empty:
+                anot_muestra = []
+                for _, r in ult_7d.dropna(subset=[col_anot]).head(25).iterrows():
+                    anot_muestra.append({
+                        "fecha": pd.to_datetime(r["Fecha"]).strftime("%d/%m/%Y") if pd.notna(r["Fecha"]) else "",
+                        "tecnico": r[col_tec] if col_tec else "",
+                        "agricultor": r[col_agr] if col_agr else "",
+                        "cultivo": r[col_cult] if col_cult else "",
+                        "nota": str(r[col_anot])[:220],
+                    })
+                resumen["anotaciones_recientes"] = anot_muestra
+
+    elif cfg.get("tipo") == "entregas":
+        df_e = limpiar_entregas(df_raw)
+        col_agr = buscar_columna(df_e, ["Nombre", "Agricultor", "Agricultor/a", "Productor"])
+        col_resp = buscar_columna(df_e, ["Responsable", "Comercial"])
+        if "Fecha_" in df_e.columns and not df_e.empty:
+            f_max = pd.to_datetime(df_e["Fecha_"], errors="coerce").max()
+            resumen["fecha_max_previsiones"] = f_max.strftime("%d/%m/%Y") if pd.notna(f_max) else None
+        if col_agr:
+            resumen["agricultores_unicos"] = int(df_e[col_agr].nunique())
+        if col_resp:
+            resumen["entregas_por_responsable"] = df_e[col_resp].value_counts().head(15).to_dict()
+        for col_num in ["Kg", "Kg_Entregados", "Dif_Kg"]:
+            if col_num in df_e.columns:
+                resumen[f"suma_{col_num}"] = round(float(df_e[col_num].sum()), 2)
+
+    elif cfg.get("tipo") == "produccion":
+        df_p = limpiar_produccion(df_raw)
+        if "TOTAL KG CONFECCIONADOS" in df_p.columns:
+            resumen["total_kg_confeccionados"] = round(float(df_p["TOTAL KG CONFECCIONADOS"].sum()), 2)
+        if "TOTAL IMPORTES" in df_p.columns:
+            resumen["total_importes"] = round(float(df_p["TOTAL IMPORTES"].sum()), 2)
+            if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 0:
+                resumen["coste_medio_eur_kg"] = round(
+                    resumen["total_importes"] / resumen["total_kg_confeccionados"], 4
+                )
+
+    return resumen
+
+
+def _responder_agente(pregunta: str, historial: list[dict[str, str]], contexto: dict) -> str:
+    api_key = st.secrets.get("GEMINI_API_KEY")
+    if not api_key:
+        return "Falta configurar `GEMINI_API_KEY` en `st.secrets` para usar el agente dentro de la app."
+
+    client = genai.Client(api_key=api_key)
+    instruccion = (
+        "Eres el asistente de consulta del Coordinador General en un cuadro de mandos hortofrutícola. "
+        "Responde en español, de forma directa, clara y operativa. "
+        "Usa únicamente los datos del contexto proporcionado y el historial; si un dato exacto no está en el resumen, "
+        "indícalo sin inventar cifras ni nombres."
+    )
+
+    historial_texto = "\n".join(
+        f"{m['role'].upper()}: {m['content']}" for m in historial[-6:]
+    )
+    prompt = (
+        f"{instruccion}\n\n"
+        f"Contexto de datos actual (JSON):\n{json.dumps(contexto, ensure_ascii=False)}\n\n"
+        f"Historial reciente:\n{historial_texto}\n\n"
+        f"Pregunta actual del Coordinador: {pregunta}"
+    )
+
+    resp = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+    )
+    return (resp.text or "No se pudo generar respuesta.").strip()
+
+
+st.divider()
+with st.expander("Preguntar al Agente Operativo", expanded=False):
+    col_limpiar, _ = st.columns([1, 4])
+    with col_limpiar:
+        if st.button("Limpiar chat", key="btn_limpiar_chat_agente"):
+            st.session_state["mensajes_agente"] = []
+            st.rerun()
+
+    for msg in st.session_state["mensajes_agente"]:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    pregunta_usuario = st.chat_input(
+        "Ej.: ¿Qué técnico tiene menos visitas esta semana o qué se comenta en anotaciones?",
+        key="input_chat_agente_operativo",
+    )
+
+    if pregunta_usuario:
+        st.session_state["mensajes_agente"].append({"role": "user", "content": pregunta_usuario})
+        with st.chat_message("user"):
+            st.markdown(pregunta_usuario)
+
+        with st.chat_message("assistant"):
+            with st.spinner("Consultando datos..."):
+                ctx = _construir_contexto_chat()
+                respuesta = _responder_agente(
+                    pregunta_usuario,
+                    st.session_state["mensajes_agente"],
+                    ctx,
+                )
+            st.markdown(respuesta)
+
+        st.session_state["mensajes_agente"].append({"role": "assistant", "content": respuesta})
