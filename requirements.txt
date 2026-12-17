@@ -7,3 +7,4 @@ openpyxl
 plotly
 matplotlib
 google-genai
+xlrd>=2.0.2
