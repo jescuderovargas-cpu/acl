@@ -2403,7 +2403,7 @@ def _construir_contexto_chat() -> dict:
             if col_num in df_e.columns:
                 resumen[f"suma_{col_num}"] = round(float(df_e[col_num].sum()), 2)
 
-        elif cfg.get("tipo") == "produccion":
+    elif cfg.get("tipo") == "produccion":
         df_p = limpiar_produccion(df_raw)
         if "TOTAL KG CONFECCIONADOS" in df_p.columns:
             resumen["total_kg_confeccionados"] = round(float(df_p["TOTAL KG CONFECCIONADOS"].sum()), 2)
@@ -2414,3 +2414,14 @@ def _construir_contexto_chat() -> dict:
                     resumen["total_importes"] / resumen["total_kg_confeccionados"], 4
                 )
 
+    if "kanban_df" in st.session_state and not st.session_state["kanban_df"].empty:
+        df_kb_ctx = st.session_state["kanban_df"]
+        resumen["kanban_total_tareas"] = int(len(df_kb_ctx))
+        resumen["kanban_por_estado"] = df_kb_ctx["ESTADO"].value_counts().to_dict() if "ESTADO" in df_kb_ctx.columns else {}
+        resumen["kanban_muestra_tareas"] = (
+            df_kb_ctx[["ID", "TEMA / ACCIÓN", "RESPONSABLE", "DEPARTAMENTO", "ESTADO"]]
+            .head(25)
+            .to_dict(orient="records")
+        )
+
+    return resumen
