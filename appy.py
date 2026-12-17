@@ -31,7 +31,7 @@ SCOPES_KANBAN = [
 ]
 
 # Cambia estos valores si usas otra hoja de Google Sheets o ruta local del Excel
-SHEET_KANBAN_ID = "1Sm-0JmTghLfQczZ3k-W57JNZRbH10waNQj6HVOXZdgk"
+SHEET_KANBAN_ID = "1jjsAzSUbsU42fmOGFzX6iGWug4UHGECIfv4ueo8T1uw"
 PESTANA_KANBAN = "Tareas_Kanban"
 EXCEL_KANBAN_INICIAL = "SEGUIMIENTO RESPONSABLES REINICIO TAREAS IMPORTANTES 10 12 2026.xlsx"
 
@@ -427,7 +427,7 @@ FUENTES = {
         "secreto": "gcp_service_account",
     },
     "Tareas / Kanban": {
-        "file_id": "1Sm-0JmTghLfQczZ3k-W57JNZRbH10waNQj6HVOXZdgk",
+        "file_id": "1jjsAzSUbsU42fmOGFzX6iGWug4UHGECIfv4ueo8T1uw",
         "pestana": "Tareas_Kanban",
         "formato": "gsheet",
         "tipo": "kanban",
