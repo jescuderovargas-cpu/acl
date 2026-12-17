@@ -267,6 +267,63 @@ def render_kanban_tareas(
                         st.session_state["kanban_df"].loc[idx_real, "ESTADO"] = nuevo_estado
                         st.rerun()
 
+                    with st.expander("✏️ Editar tarea", expanded=False):
+                        nuevo_tema = st.text_input(
+                            "Tema / Acción",
+                            value=str(row["TEMA / ACCIÓN"]),
+                            key=f"edit_tema_{int(row['ID'])}_{idx_real}",
+                        )
+                        nuevo_resp = st.text_input(
+                            "Responsable",
+                            value=str(row["RESPONSABLE"]),
+                            key=f"edit_resp_{int(row['ID'])}_{idx_real}",
+                        )
+                        nuevo_dept = st.text_input(
+                            "Departamento",
+                            value=str(row["DEPARTAMENTO"]),
+                            key=f"edit_dept_{int(row['ID'])}_{idx_real}",
+                        )
+                        f_actual = (
+                            pd.to_datetime(row["FECHA COMPROMISO"], errors="coerce").date()
+                            if pd.notna(row["FECHA COMPROMISO"])
+                            else date.today()
+                        )
+                        nueva_fecha = st.date_input(
+                            "Fecha compromiso",
+                            value=f_actual,
+                            key=f"edit_fecha_{int(row['ID'])}_{idx_real}",
+                        )
+                        nuevas_obs = st.text_area(
+                            "Incidencias / Observaciones",
+                            value=str(row["INCIDENCIAS / OBSERVACIONES"]),
+                            key=f"edit_obs_{int(row['ID'])}_{idx_real}",
+                        )
+                        c_upd, c_del = st.columns(2)
+                        with c_upd:
+                            if st.button(
+                                "Aplicar cambios",
+                                key=f"btn_aplicar_kb_{int(row['ID'])}_{idx_real}",
+                                use_container_width=True,
+                            ):
+                                st.session_state["kanban_df"].loc[idx_real, "TEMA / ACCIÓN"] = nuevo_tema.strip()
+                                st.session_state["kanban_df"].loc[idx_real, "RESPONSABLE"] = nuevo_resp.strip()
+                                st.session_state["kanban_df"].loc[idx_real, "DEPARTAMENTO"] = nuevo_dept.strip()
+                                st.session_state["kanban_df"].loc[idx_real, "FECHA COMPROMISO"] = pd.Timestamp(nueva_fecha)
+                                st.session_state["kanban_df"].loc[idx_real, "INCIDENCIAS / OBSERVACIONES"] = nuevas_obs.strip()
+                                st.rerun()
+                        with c_del:
+                            if st.button(
+                                "Eliminar",
+                                key=f"btn_borrar_kb_{int(row['ID'])}_{idx_real}",
+                                use_container_width=True,
+                            ):
+                                st.session_state["kanban_df"] = (
+                                    st.session_state["kanban_df"]
+                                    .drop(index=idx_real)
+                                    .reset_index(drop=True)
+                                )
+                                st.rerun()
+
                     if row["INCIDENCIAS / OBSERVACIONES"]:
                         with st.expander("Incidencias / Observaciones", expanded=False):
                             st.write(row["INCIDENCIAS / OBSERVACIONES"])
@@ -2357,65 +2414,4 @@ def _construir_contexto_chat() -> dict:
 
 
 def _responder_agente(pregunta: str, historial: list[dict[str, str]], contexto: dict) -> str:
-    api_key = st.secrets.get("GEMINI_API_KEY")
-    if not api_key:
-        return "Falta configurar `GEMINI_API_KEY` en `st.secrets` para usar el agente dentro de la app."
-
-    client = genai.Client(api_key=api_key)
-    instruccion = (
-        "Eres el asistente de consulta del Coordinador General en un cuadro de mandos hortofrutícola. "
-        "Responde en español, de forma directa, clara y operativa. "
-        "Usa únicamente los datos del contexto proporcionado y el historial; si un dato exacto no está en el resumen, "
-        "indícalo sin inventar cifras ni nombres."
-    )
-
-    historial_texto = "\n".join(
-        f"{m['role'].upper()}: {m['content']}" for m in historial[-6:]
-    )
-    prompt = (
-        f"{instruccion}\n\n"
-        f"Contexto de datos actual (JSON):\n{json.dumps(contexto, ensure_ascii=False)}\n\n"
-        f"Historial reciente:\n{historial_texto}\n\n"
-        f"Pregunta actual del Coordinador: {pregunta}"
-    )
-
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-    )
-    return (resp.text or "No se pudo generar respuesta.").strip()
-
-
-st.divider()
-with st.expander("Preguntar al Agente Operativo", expanded=False):
-    col_limpiar, _ = st.columns([1, 4])
-    with col_limpiar:
-        if st.button("Limpiar chat", key="btn_limpiar_chat_agente"):
-            st.session_state["mensajes_agente"] = []
-            st.rerun()
-
-    for msg in st.session_state["mensajes_agente"]:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-
-    pregunta_usuario = st.chat_input(
-        "Ej.: ¿Qué técnico tiene menos visitas esta semana o qué se comenta en anotaciones?",
-        key="input_chat_agente_operativo",
-    )
-
-    if pregunta_usuario:
-        st.session_state["mensajes_agente"].append({"role": "user", "content": pregunta_usuario})
-        with st.chat_message("user"):
-            st.markdown(pregunta_usuario)
-
-        with st.chat_message("assistant"):
-            with st.spinner("Consultando datos..."):
-                ctx = _construir_contexto_chat()
-                respuesta = _responder_agente(
-                    pregunta_usuario,
-                    st.session_state["mensajes_agente"],
-                    ctx,
-                )
-            st.markdown(respuesta)
-
-        st.session_state["mensajes_agente"].append({"role": "assistant", "content": respuesta})
+    api_key = st.secrets.get("GEMI
