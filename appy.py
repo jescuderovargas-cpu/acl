@@ -267,21 +267,22 @@ def render_kanban_tareas(
                         st.session_state["kanban_df"].loc[idx_real, "ESTADO"] = nuevo_estado
                         st.rerun()
 
+                    tarea_uid = f"{int(row['ID'])}_{idx_real}_{abs(hash(str(row['TEMA / ACCIÓN']))) % 100000}"
                     with st.expander("✏️ Editar tarea", expanded=False):
                         nuevo_tema = st.text_input(
                             "Tema / Acción",
                             value=str(row["TEMA / ACCIÓN"]),
-                            key=f"edit_tema_{int(row['ID'])}_{idx_real}",
+                            key=f"edit_tema_{tarea_uid}",
                         )
                         nuevo_resp = st.text_input(
                             "Responsable",
                             value=str(row["RESPONSABLE"]),
-                            key=f"edit_resp_{int(row['ID'])}_{idx_real}",
+                            key=f"edit_resp_{tarea_uid}",
                         )
                         nuevo_dept = st.text_input(
                             "Departamento",
                             value=str(row["DEPARTAMENTO"]),
-                            key=f"edit_dept_{int(row['ID'])}_{idx_real}",
+                            key=f"edit_dept_{tarea_uid}",
                         )
                         f_actual = (
                             pd.to_datetime(row["FECHA COMPROMISO"], errors="coerce").date()
@@ -291,38 +292,41 @@ def render_kanban_tareas(
                         nueva_fecha = st.date_input(
                             "Fecha compromiso",
                             value=f_actual,
-                            key=f"edit_fecha_{int(row['ID'])}_{idx_real}",
+                            key=f"edit_fecha_{tarea_uid}",
                         )
                         nuevas_obs = st.text_area(
                             "Incidencias / Observaciones",
                             value=str(row["INCIDENCIAS / OBSERVACIONES"]),
-                            key=f"edit_obs_{int(row['ID'])}_{idx_real}",
+                            key=f"edit_obs_{tarea_uid}",
                         )
                         c_upd, c_del = st.columns(2)
                         with c_upd:
                             if st.button(
                                 "Aplicar cambios",
-                                key=f"btn_aplicar_kb_{int(row['ID'])}_{idx_real}",
+                                key=f"btn_aplicar_kb_{tarea_uid}",
                                 use_container_width=True,
                             ):
-                                st.session_state["kanban_df"].loc[idx_real, "TEMA / ACCIÓN"] = nuevo_tema.strip()
-                                st.session_state["kanban_df"].loc[idx_real, "RESPONSABLE"] = nuevo_resp.strip()
-                                st.session_state["kanban_df"].loc[idx_real, "DEPARTAMENTO"] = nuevo_dept.strip()
-                                st.session_state["kanban_df"].loc[idx_real, "FECHA COMPROMISO"] = pd.Timestamp(nueva_fecha)
-                                st.session_state["kanban_df"].loc[idx_real, "INCIDENCIAS / OBSERVACIONES"] = nuevas_obs.strip()
-                                st.rerun()
+                                df_upd = st.session_state["kanban_df"].copy()
+                                if idx_real in df_upd.index:
+                                    df_upd.loc[idx_real, "TEMA / ACCIÓN"] = nuevo_tema.strip()
+                                    df_upd.loc[idx_real, "RESPONSABLE"] = nuevo_resp.strip()
+                                    df_upd.loc[idx_real, "DEPARTAMENTO"] = nuevo_dept.strip()
+                                    df_upd.loc[idx_real, "FECHA COMPROMISO"] = pd.Timestamp(nueva_fecha)
+                                    df_upd.loc[idx_real, "INCIDENCIAS / OBSERVACIONES"] = nuevas_obs.strip()
+                                    st.session_state["kanban_df"] = df_upd
+                                    st.rerun()
                         with c_del:
                             if st.button(
                                 "Eliminar",
-                                key=f"btn_borrar_kb_{int(row['ID'])}_{idx_real}",
+                                key=f"btn_borrar_kb_{tarea_uid}",
                                 use_container_width=True,
                             ):
-                                st.session_state["kanban_df"] = (
-                                    st.session_state["kanban_df"]
-                                    .drop(index=idx_real)
-                                    .reset_index(drop=True)
-                                )
-                                st.rerun()
+                                df_del = st.session_state["kanban_df"].copy()
+                                if idx_real in df_del.index:
+                                    st.session_state["kanban_df"] = (
+                                        df_del.drop(index=idx_real).reset_index(drop=True)
+                                    )
+                                    st.rerun()
 
                     if row["INCIDENCIAS / OBSERVACIONES"]:
                         with st.expander("Incidencias / Observaciones", expanded=False):
@@ -926,8 +930,8 @@ try:
                             "area": "Previsiones",
                             "texto": f"**{agr_nombre}** — {dias_num} días desde última fecha prevista ({f_ult_str})",
                         })
-except Exception:
-    pass
+except Exception as e_prev_alerta:
+    st.caption(f"Aviso alertas Previsiones: {e_prev_alerta}")
 
 # 2. Líneas de alerta en Campo (> 7 días sin visita en la última campaña)
 try:
@@ -974,8 +978,8 @@ try:
                             "area": "Campo",
                             "texto": f"**{agr_nombre}** — {dias_num} días sin visita (última: {f_ult_str})",
                         })
-except Exception:
-    pass
+except Exception as e_vis_alerta:
+    st.caption(f"Aviso alertas Campo: {e_vis_alerta}")
 
 alertas_pendientes = [
     a for a in alertas_activas if a["id"] not in st.session_state["alertas_controladas"]
@@ -2405,13 +2409,4 @@ def _construir_contexto_chat() -> dict:
             resumen["total_kg_confeccionados"] = round(float(df_p["TOTAL KG CONFECCIONADOS"].sum()), 2)
         if "TOTAL IMPORTES" in df_p.columns:
             resumen["total_importes"] = round(float(df_p["TOTAL IMPORTES"].sum()), 2)
-            if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 0:
-                resumen["coste_medio_eur_kg"] = round(
-                    resumen["total_importes"] / resumen["total_kg_confeccionados"], 4
-                )
-
-    return resumen
-
-
-def _responder_agente(pregunta: str, historial: list[dict[str, str]], contexto: dict) -> str:
-    api_key = st.secrets.get("GEMI
+            if "TOTAL KG CONFECCIONADOS" in df_p.columns and resumen["total_kg_confeccionados"] > 
