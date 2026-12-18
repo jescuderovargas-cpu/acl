@@ -749,12 +749,30 @@ def limpiar_numero_es(serie: pd.Series) -> pd.Series:
         return serie.fillna(0.0)
     limpio = (
         serie.astype(str)
-        .str.strip()
+        .str.replace("\u20ac", "", regex=False)
+        .str.replace("€", "", regex=False)
         .str.replace("\u00a0", "", regex=False)
-        .str.replace(".", "", regex=False)
-        .str.replace(",", ".", regex=False)
+        .str.strip()
     )
-    return pd.to_numeric(limpio, errors="coerce").fillna(0.0)
+    ambos = limpio.str.contains(r"\.", regex=True) & limpio.str.contains(",", regex=False)
+    limpio = limpio.where(
+        ~ambos,
+        limpio.str.replace(".", "", regex=False).str.replace(",", ".", regex=False),
+    )
+    solo_coma = (~ambos) & limpio.str.contains(",", regex=False)
+    limpio = limpio.where(~solo_coma, limpio.str.replace(",", ".", regex=False))
+
+    # Respeta decimales con punto (p. ej. "0.45"); solo quita puntos si es miles estricto ("12.500")
+    solo_punto_miles = (
+        (~ambos)
+        & (~solo_coma)
+        & limpio.str.match(r"^-?\d{1,3}(?:\.\d{3})+$")
+    )
+    limpio = limpio.where(~solo_punto_miles, limpio.str.replace(".", "", regex=False))
+
+    extraido = limpio.str.extract(r"(-?\d+(?:\.\d+)?)")[0]
+    return pd.to_numeric(extraido, errors="coerce").fillna(0.0)
+
 
 
 def buscar_columna(df: pd.DataFrame, candidatos: list[str]) -> str | None:
