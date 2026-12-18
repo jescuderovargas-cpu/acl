@@ -485,7 +485,7 @@ FUENTES = {
     "Produccion ejido": {
         "file_id": "1XVOW9WazzR5QO3XCZuYaSANoc-nMFoyttkX5mjjhIxE",
         "pestana": "Orden producción",  # cambia si la pestaña tiene otro nombre
-        "formato": "xlsx_drive",
+        "formato": "gsheet",
         "tipo": "produccion",
         "archivo_local": "produccion_ejido.xlsx",
         "secreto": "gcp_service_account_prod",
@@ -725,7 +725,19 @@ def cargar_hoja_inteligente(
         try:
             cliente = conectar_gsheets(secreto_key)
             ws = cliente.open_by_key(file_id).worksheet(pestana)
-            return pd.DataFrame(ws.get_all_records())
+            valores = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+            if not valores:
+                return pd.DataFrame()
+            cabecera = [str(c).strip() if str(c).strip() else f"Col_{i}" for i, c in enumerate(valores[0])]
+            # Deduplicar cabeceras si existieran
+            vistos: dict[str, int] = {}
+            cab_unica = []
+            for c in cabecera:
+                n = vistos.get(c, 0)
+                cab_unica.append(c if n == 0 else f"{c}_{n}")
+                vistos[c] = n + 1
+            filas = [r + [""] * (len(cab_unica) - len(r)) for r in valores[1:]]
+            return pd.DataFrame(filas, columns=cab_unica)
         except APIError as err:
             msg = str(err)
             if (
@@ -739,6 +751,7 @@ def cargar_hoja_inteligente(
 
     fh = descargar_xlsx_bytes(file_id, secreto_key=secreto_key)
     return _leer_bytes_tabla(fh, pestana)
+
 
 
 # ---------------------------------------------------------
