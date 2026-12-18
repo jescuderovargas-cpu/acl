@@ -481,14 +481,16 @@ FUENTES = {
         "archivo_local": "prueba (1).xlsx",
         "secreto": "gcp_service_account_prod",
     },
+    
     "Produccion ejido": {
         "file_id": "1XVOW9WazzR5QO3XCZuYaSANoc-nMFoyttkX5mjjhIxE",
-        "pestana": "Hoja1",
-        "formato": "xlsx_drive",
+        "pestana": "Hoja1",  # cambia si la pestaña tiene otro nombre
+        "formato": "gsheet",
         "tipo": "produccion",
         "archivo_local": "produccion_ejido.xlsx",
         "secreto": "gcp_service_account_prod",
     },
+
     "Previsiones": {
         "file_id": "1O3cZG22pczeI4OgDHvXe0yF9nwTNc_u4f3L9k6t0Ch8",
         "pestana": "Entregas",
