@@ -484,7 +484,7 @@ FUENTES = {
     
     "Produccion ejido": {
         "file_id": "1XVOW9WazzR5QO3XCZuYaSANoc-nMFoyttkX5mjjhIxE",
-        "pestana": "Hoja1",  # cambia si la pestaña tiene otro nombre
+        "pestana": "Orden producción",  # cambia si la pestaña tiene otro nombre
         "formato": "gsheet",
         "tipo": "produccion",
         "archivo_local": "produccion_ejido.xlsx",
