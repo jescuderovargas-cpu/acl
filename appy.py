@@ -485,7 +485,7 @@ FUENTES = {
     "Produccion ejido": {
         "file_id": "1XVOW9WazzR5QO3XCZuYaSANoc-nMFoyttkX5mjjhIxE",
         "pestana": "Orden producción",  # cambia si la pestaña tiene otro nombre
-        "formato": "gsheet",
+        "formato": "xlsx_drive",
         "tipo": "produccion",
         "archivo_local": "produccion_ejido.xlsx",
         "secreto": "gcp_service_account_prod",
