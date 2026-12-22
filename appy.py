@@ -829,6 +829,17 @@ def calcular_coste_medio_agrupado(
     return agg
 
 
+def _parsear_fecha_es(serie: pd.Series) -> pd.Series:
+    s_num = pd.to_numeric(serie, errors="coerce")
+    mask_serial = s_num.notna() & (s_num > 20000) & (s_num < 60000)
+    out = pd.to_datetime(serie, errors="coerce", dayfirst=True, format="mixed")
+    if mask_serial.any():
+        out.loc[mask_serial] = pd.to_datetime(
+            s_num.loc[mask_serial], unit="D", origin="1899-12-30", errors="coerce"
+        )
+    return out
+
+
 def limpiar_visitas(df_raw: pd.DataFrame) -> pd.DataFrame:
     df = df_raw.copy()
     df.columns = [str(c).strip() for c in df.columns]
@@ -838,12 +849,12 @@ def limpiar_visitas(df_raw: pd.DataFrame) -> pd.DataFrame:
         df = df[df["Id"].astype(str).str.strip() != ""]
 
     if "Fecha" in df.columns:
-        df["Fecha"] = pd.to_datetime(df["Fecha"], errors="coerce")
+        df["Fecha"] = _parsear_fecha_es(df["Fecha"])
         df = df.dropna(subset=["Fecha"])
         df = df.sort_values("Fecha", ascending=False)
 
     if "Próxima visita" in df.columns:
-        df["Próxima visita"] = pd.to_datetime(df["Próxima visita"], errors="coerce")
+        df["Próxima visita"] = _parsear_fecha_es(df["Próxima visita"])
 
     if "Semana" in df.columns:
         df["Semana"] = pd.to_numeric(df["Semana"], errors="coerce")
@@ -876,7 +887,7 @@ def limpiar_produccion(df_raw: pd.DataFrame) -> pd.DataFrame:
 
     col_fecha = buscar_columna(df, ["FECHA", "Fecha"])
     if col_fecha:
-        df["FECHA"] = pd.to_datetime(df[col_fecha], errors="coerce", dayfirst=True)
+        df["FECHA"] = _parsear_fecha_es(df[col_fecha])
         df = df.dropna(subset=["FECHA"])
         df = df.sort_values("FECHA", ascending=False)
 
@@ -927,6 +938,10 @@ def limpiar_produccion(df_raw: pd.DataFrame) -> pd.DataFrame:
             df.loc[df[col].isin(["nan", "None", ""]), col] = None
 
     return df
+```[cite: 4]
+
+Tras pegarlo, pulsa **Actualizar datos** en la barra lateral para invalidar `@st.cache_data` y comprobar que `Campo` y `Produccion ejido` cargan bien las fechas y los importes[cite: 4].
+
 
 
 def limpiar_entregas(df_raw: pd.DataFrame) -> pd.DataFrame:
