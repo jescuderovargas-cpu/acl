@@ -953,7 +953,7 @@ def limpiar_entregas(df_raw: pd.DataFrame) -> pd.DataFrame:
 
     col_fecha = buscar_columna(df, ["Fecha_", "FECHA", "Fecha"])
     if col_fecha:
-        df["Fecha_"] = pd.to_datetime(df[col_fecha], errors="coerce", dayfirst=True)
+        df["Fecha_"] = _parsear_fecha_es(df[col_fecha])
         df = df.dropna(subset=["Fecha_"])
         df = df.sort_values("Fecha_", ascending=False)
 
@@ -970,6 +970,7 @@ def limpiar_entregas(df_raw: pd.DataFrame) -> pd.DataFrame:
             df.loc[df[col].isin(["nan", "None", ""]), col] = None
 
     return df
+
 
 
 def _mascara_clasif_ii(df_in: pd.DataFrame) -> pd.Series:
