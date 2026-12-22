@@ -938,9 +938,8 @@ def limpiar_produccion(df_raw: pd.DataFrame) -> pd.DataFrame:
             df.loc[df[col].isin(["nan", "None", ""]), col] = None
 
     return df
-```[cite: 4]
 
-Tras pegarlo, pulsa **Actualizar datos** en la barra lateral para invalidar `@st.cache_data` y comprobar que `Campo` y `Produccion ejido` cargan bien las fechas y los importes[cite: 4].
+
 
 
 
