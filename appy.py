@@ -2864,8 +2864,12 @@ elif cfg["tipo"] == "compras_acl":
         )
         denom_t = res_tercero["Bruto"].where(res_tercero["Bruto"].abs() > 0, res_tercero["Base"])
         res_tercero["% Dto Real"] = (res_tercero["Dto"].abs() / denom_t.abs() * 100.0).where(denom_t.abs() > 0, 0.0)
+        kg_safe_t = res_tercero["Kg"].where(res_tercero["Kg"] > 0)
+        res_tercero["% Mozos / Kg"] = (res_tercero["Mozos"].abs() / kg_safe_t * 100.0).fillna(0.0)
+        res_tercero["% Porte / Kg"] = (res_tercero["Porte"].abs() / kg_safe_t * 100.0).fillna(0.0)
+        res_tercero["Peso Neto"] = res_tercero["Kg"]
         res_tercero["Desv vs Obj (pp)"] = res_tercero["% Dto Real"] - objetivo_dto
-        res_tercero["Precio Medio (€/kg)"] = (res_tercero["Base"] / res_tercero["Kg"].where(res_tercero["Kg"] > 0)).fillna(0.0)
+        res_tercero["Precio Medio (€/kg)"] = (res_tercero["Base"] / res_tercero["Peso Neto"].where(res_tercero["Peso Neto"] > 0)).fillna(0.0)
         res_tercero["Tramo Dto"] = pd.cut(
             res_tercero["% Dto Real"],
             bins=[-1, 6.0, 10.0, 14.0, 100.0],
@@ -2873,21 +2877,32 @@ elif cfg["tipo"] == "compras_acl":
         )
         res_tercero = res_tercero.sort_values("Kg", ascending=False)
 
+        df_vista_tercero = res_tercero[
+            [
+                "Tercero_Compra", "Tipo_Tercero", "Tramo Dto", "Albaranes", "Kg",
+                "Bruto", "Base", "Mozos", "% Mozos / Kg", "Dto", "% Dto Real",
+                "Porte", "% Porte / Kg", "Desv vs Obj (pp)", "Precio Medio (€/kg)",
+            ]
+        ].rename(columns={"Tercero_Compra": "Agricultor / Empresa", "Tipo_Tercero": "Tipo"})
+
+        def _resaltar_porte(row):
+            tiene_porte = float(row["Porte"]) != 0.0
+            if tiene_porte:
+                return ["background-color: #fef3c7; color: #78350f; font-weight: 600;"] * len(row)
+            return [""] * len(row)
+
+        st.caption("Las filas sombreadas en ámbar corresponden a agricultores/empresas con porte.")
         st.dataframe(
-            res_tercero[
-                [
-                    "Tercero_Compra", "Tipo_Tercero", "Tramo Dto", "Albaranes", "Kg",
-                    "Bruto", "Base", "Mozos", "Dto", "Porte", "% Dto Real",
-                    "Desv vs Obj (pp)", "Precio Medio (€/kg)",
-                ]
-            ].rename(columns={"Tercero_Compra": "Agricultor / Empresa", "Tipo_Tercero": "Tipo"}).style.format({
+            df_vista_tercero.style.apply(_resaltar_porte, axis=1).format({
                 "Kg": "{:,.0f}",
                 "Bruto": "{:,.2f} €",
                 "Base": "{:,.2f} €",
                 "Mozos": "{:,.2f} €",
+                "% Mozos / Kg": "{:.2f}%",
                 "Dto": "{:,.2f} €",
-                "Porte": "{:,.2f} €",
                 "% Dto Real": "{:.2f}%",
+                "Porte": "{:,.2f} €",
+                "% Porte / Kg": "{:.2f}%",
                 "Desv vs Obj (pp)": "{:+.2f} pp",
                 "Precio Medio (€/kg)": "{:,.3f} €/kg",
             }),
@@ -2995,6 +3010,10 @@ elif cfg["tipo"] == "compras_acl":
             mask_c = df_det_c.astype(str).apply(lambda col: col.str.contains(busq_c, case=False, na=False, regex=False)).any(axis=1)
             df_det_c = df_det_c[mask_c]
         st.dataframe(df_det_c, use_container_width=True, hide_index=True)
+```[cite: 6]
+
+Si necesitas el archivo completo (con el resto de vistas y el Kanban), dímelo y te lo indico o lo pego por tramos.
+
 
 
 # ---------------------------------------------------------
