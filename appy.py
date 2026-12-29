@@ -1067,16 +1067,22 @@ def limpiar_compras_acl(df_raw: pd.DataFrame) -> pd.DataFrame:
     else:
         df["Articulo_Compra"] = None
 
-    col_kg = buscar_columna(df, ["Kg", "Kilos", "KilosTotales", "Kg_Vendidos", "Kg_Comprados", "Cantidad"])
+    col_kg = buscar_columna(
+        df,
+        [
+            "Peso Neto", "PesoNeto", "Peso_Neto", "Kg Netos", "Kg_Netos",
+            "Kg", "Kilos", "KilosTotales", "Kg_Vendidos", "Kg_Comprados", "Cantidad",
+        ],
+    )
     if col_kg:
         df["Kg_Compra"] = limpiar_numero_es(df[col_kg])
     else:
         df["Kg_Compra"] = 0.0
 
     mapeo_importes = {
-        "Importe_Bruto": ["Importe Bruto", "Importe_Bruto", "Bruto", "Imp_Bruto"],
-        "Base_Imponible": ["Base Imponible", "Base_Imponible", "Base", "BaseImp"],
-        "Mozos": ["Mozos", "Mozo", "Importe Mozos", "Imp_Mozos"],
+        "Importe_Bruto": ["Importe Bruto", "Importe_Bruto", "Bruto", "Imp_Bruto", "Venta"],
+        "Base_Imponible": ["Base Imponible", "Base_Imponible", "Base", "BaseImp", "Imp. Base", "Importe Base"],
+        "Mozos": ["Mozos", "Mozo", "Importe Mozos", "Imp_Mozos", "Almacén", "Almacen"],
         "Dto_Importe": ["Dto", "DTO", "Descuento", "Importe Dto", "Imp_Dto", "Comision", "Comisión"],
         "Porte_Agricultor": ["Porte Agricultor", "Porte_Agricultor", "Porte", "Portes", "Transporte"],
     }
@@ -1087,17 +1093,14 @@ def limpiar_compras_acl(df_raw: pd.DataFrame) -> pd.DataFrame:
         else:
             df[col_dest] = 0.0
 
-    # Calcular % descuento real (comisión): Dto / Importe Bruto (si Base Imponible > 0 y Dto no viene explícito como % se calcula)
     col_pct_dto = buscar_columna(df, ["% Dto", "% Descuento", "Pct_Dto", "Porcentaje_Dto", "Dto_Pct", "Comision_Pct"])
     if col_pct_dto:
         pct_raw = limpiar_numero_es(df[col_pct_dto])
-        # Si viene en formato 0.12 en vez de 12, normalizar
         df["Pct_Dto"] = pct_raw.where(pct_raw.abs() > 1.5, pct_raw * 100.0)
     else:
         denom = df["Importe_Bruto"].where(df["Importe_Bruto"].abs() > 0, df["Base_Imponible"])
         df["Pct_Dto"] = ((df["Dto_Importe"].abs() / denom.abs()) * 100.0).where(denom.abs() > 0, 0.0)
 
-    # Precios medios (€/kg)
     kg_safe = df["Kg_Compra"].where(df["Kg_Compra"] > 0)
     df["Precio_Bruto_Kg"] = (df["Importe_Bruto"] / kg_safe).fillna(0.0)
     df["Precio_Base_Kg"] = (df["Base_Imponible"] / kg_safe).fillna(0.0)
@@ -2877,7 +2880,6 @@ elif cfg["tipo"] == "compras_acl":
     st.caption(f"Total Mozos: {total_mozos:,.2f} € · Total Dto/Comisión: {total_dto:,.2f} €")
     st.divider()
 
-    # Control de % descuento por agricultor / empresa
     st.subheader("Control de % descuento / comisión por agricultor o empresa")
     if df["Tercero_Compra"].notna().any():
         df_t = df.dropna(subset=["Tercero_Compra"]).copy()
@@ -2894,7 +2896,6 @@ elif cfg["tipo"] == "compras_acl":
             )
         )
         res_tercero["Neto"] = res_tercero["Base"] - res_tercero["Dto"].abs() - res_tercero["Porte"].abs()
-
         denom_t = res_tercero["Bruto"].where(res_tercero["Bruto"].abs() > 0, res_tercero["Base"])
         res_tercero["% Dto Real"] = (res_tercero["Dto"].abs() / denom_t.abs() * 100.0).where(denom_t.abs() > 0, 0.0)
 
@@ -2975,7 +2976,6 @@ elif cfg["tipo"] == "compras_acl":
 
     st.divider()
 
-    # Precios medios y % descuento por semana
     st.subheader("Evolución semanal: precios medios y % descuento")
     semanas_validas = pd.to_numeric(df["Semana_Calc"], errors="coerce")
     if semanas_validas.notna().any():
