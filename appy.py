@@ -2750,10 +2750,29 @@ elif cfg["tipo"] == "compras_acl":
     st.title("Cuadro de Mandos · Precios de Compra")
     st.caption("Albaranes de compra (compras_acl): importes, % descuento/comisión (objetivo ~12%) y precios medios por semana")
 
+    cols_req = {
+        "Tercero_Compra": None,
+        "Tipo_Tercero": "Sin clasificar",
+        "Articulo_Compra": None,
+        "Semana_Calc": None,
+        "Kg_Compra": 0.0,
+        "Importe_Bruto": 0.0,
+        "Base_Imponible": 0.0,
+        "Mozos": 0.0,
+        "Dto_Importe": 0.0,
+        "Porte_Agricultor": 0.0,
+    }
+    for col, default_val in cols_req.items():
+        if col not in df.columns:
+            df[col] = default_val
+
+    for col_num in ["Kg_Compra", "Importe_Bruto", "Base_Imponible", "Mozos", "Dto_Importe", "Porte_Agricultor"]:
+        df[col_num] = pd.to_numeric(df[col_num], errors="coerce").fillna(0.0)
+
     with st.expander("Filtros", expanded=True):
         f1, f2, f3 = st.columns(3)
         with f1:
-            terceros_disp = sorted(df["Tercero_Compra"].dropna().unique())
+            terceros_disp = sorted(df["Tercero_Compra"].dropna().astype(str).unique())
             terceros_sel = st.multiselect(
                 "Agricultor / Empresa",
                 options=terceros_disp,
@@ -2762,10 +2781,10 @@ elif cfg["tipo"] == "compras_acl":
                 key="comp_tercero",
             )
             if terceros_sel:
-                df = df[df["Tercero_Compra"].isin(terceros_sel)]
+                df = df[df["Tercero_Compra"].astype(str).isin(terceros_sel)]
 
         with f2:
-            tipos_disp = sorted(df["Tipo_Tercero"].dropna().unique())
+            tipos_disp = sorted(df["Tipo_Tercero"].dropna().astype(str).unique())
             tipos_sel = st.multiselect(
                 "Tipo (Agricultor / Empresa)",
                 options=tipos_disp,
@@ -2774,10 +2793,10 @@ elif cfg["tipo"] == "compras_acl":
                 key="comp_tipo",
             )
             if tipos_sel:
-                df = df[df["Tipo_Tercero"].isin(tipos_sel)]
+                df = df[df["Tipo_Tercero"].astype(str).isin(tipos_sel)]
 
         with f3:
-            arts_disp = sorted(df["Articulo_Compra"].dropna().unique())
+            arts_disp = sorted(df["Articulo_Compra"].dropna().astype(str).unique())
             arts_sel = st.multiselect(
                 "Artículo / Producto",
                 options=arts_disp,
@@ -2786,11 +2805,12 @@ elif cfg["tipo"] == "compras_acl":
                 key="comp_art",
             )
             if arts_sel:
-                df = df[df["Articulo_Compra"].isin(arts_sel)]
+                df = df[df["Articulo_Compra"].astype(str).isin(arts_sel)]
 
-        f4, f5 = st.columns(2)
+        f4, f5, f6 = st.columns(3)
         with f4:
-            semanas_disp = sorted(df["Semana_Calc"].dropna().astype(int).unique())
+            semanas_num = pd.to_numeric(df["Semana_Calc"], errors="coerce").dropna().astype(int)
+            semanas_disp = sorted(semanas_num.unique())
             semanas_sel = st.multiselect(
                 "Semana",
                 options=semanas_disp,
@@ -2799,7 +2819,7 @@ elif cfg["tipo"] == "compras_acl":
                 key="comp_sem",
             )
             if semanas_sel:
-                df = df[df["Semana_Calc"].isin(semanas_sel)]
+                df = df[pd.to_numeric(df["Semana_Calc"], errors="coerce").isin(semanas_sel)]
 
         with f5:
             objetivo_dto = st.number_input(
@@ -2809,6 +2829,14 @@ elif cfg["tipo"] == "compras_acl":
                 value=12.0,
                 step=0.5,
                 key="comp_obj_dto",
+            )
+
+        with f6:
+            base_precio_tercero = st.selectbox(
+                "Base Precio Medio (terceros)",
+                options=["Base Imponible", "Importe Bruto", "Neto (Base - Dto - Porte)"],
+                index=0,
+                key="comp_base_pm",
             )
 
     st.caption(f"Albaranes filtrados: {len(df):,}")
@@ -2822,11 +2850,13 @@ elif cfg["tipo"] == "compras_acl":
     total_mozos = float(df["Mozos"].sum())
     total_dto = float(df["Dto_Importe"].sum())
     total_porte = float(df["Porte_Agricultor"].sum())
+    total_neto = total_base - abs(total_dto) - abs(total_porte)
 
     denom_global = total_bruto if abs(total_bruto) > 0 else total_base
     pct_dto_global = (abs(total_dto) / abs(denom_global) * 100.0) if abs(denom_global) > 0 else 0.0
     precio_medio_bruto = (total_bruto / total_kg_c) if total_kg_c > 0 else 0.0
     precio_medio_base = (total_base / total_kg_c) if total_kg_c > 0 else 0.0
+    precio_medio_neto = (total_neto / total_kg_c) if total_kg_c > 0 else 0.0
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Total Kg Comprados", f"{total_kg_c:,.0f} kg")
@@ -2841,17 +2871,18 @@ elif cfg["tipo"] == "compras_acl":
     k5, k6, k7, k8 = st.columns(4)
     k5.metric("Precio Medio Bruto", f"{precio_medio_bruto:,.3f} €/kg")
     k6.metric("Precio Medio Base", f"{precio_medio_base:,.3f} €/kg")
-    k7.metric("Total Mozos", f"{total_mozos:,.2f} €")
+    k7.metric("Precio Medio Neto", f"{precio_medio_neto:,.3f} €/kg")
     k8.metric("Total Porte Agricultor", f"{total_porte:,.2f} €")
 
+    st.caption(f"Total Mozos: {total_mozos:,.2f} € · Total Dto/Comisión: {total_dto:,.2f} €")
     st.divider()
 
-    # Control de % descuento por agricultor / empresa (ej. 4% vs 12%)
+    # Control de % descuento por agricultor / empresa
     st.subheader("Control de % descuento / comisión por agricultor o empresa")
     if df["Tercero_Compra"].notna().any():
         df_t = df.dropna(subset=["Tercero_Compra"]).copy()
         res_tercero = (
-            df_t.groupby(["Tercero_Compra", "Tipo_Tercero"], as_index=False)
+            df_t.groupby(["Tercero_Compra", "Tipo_Tercero"], as_index=False, dropna=False)
             .agg(
                 Albaranes=("Kg_Compra", "count"),
                 Kg=("Kg_Compra", "sum"),
@@ -2862,14 +2893,24 @@ elif cfg["tipo"] == "compras_acl":
                 Porte=("Porte_Agricultor", "sum"),
             )
         )
+        res_tercero["Neto"] = res_tercero["Base"] - res_tercero["Dto"].abs() - res_tercero["Porte"].abs()
+
         denom_t = res_tercero["Bruto"].where(res_tercero["Bruto"].abs() > 0, res_tercero["Base"])
         res_tercero["% Dto Real"] = (res_tercero["Dto"].abs() / denom_t.abs() * 100.0).where(denom_t.abs() > 0, 0.0)
+
         kg_safe_t = res_tercero["Kg"].where(res_tercero["Kg"] > 0)
         res_tercero["% Mozos / Kg"] = (res_tercero["Mozos"].abs() / kg_safe_t * 100.0).fillna(0.0)
         res_tercero["% Porte / Kg"] = (res_tercero["Porte"].abs() / kg_safe_t * 100.0).fillna(0.0)
-        res_tercero["Peso Neto"] = res_tercero["Kg"]
         res_tercero["Desv vs Obj (pp)"] = res_tercero["% Dto Real"] - objetivo_dto
-        res_tercero["Precio Medio (€/kg)"] = (res_tercero["Base"] / res_tercero["Peso Neto"].where(res_tercero["Peso Neto"] > 0)).fillna(0.0)
+
+        if base_precio_tercero == "Importe Bruto":
+            numerador_pm = res_tercero["Bruto"]
+        elif base_precio_tercero == "Neto (Base - Dto - Porte)":
+            numerador_pm = res_tercero["Neto"]
+        else:
+            numerador_pm = res_tercero["Base"]
+
+        res_tercero["Precio Medio (€/kg)"] = (numerador_pm / kg_safe_t).fillna(0.0)
         res_tercero["Tramo Dto"] = pd.cut(
             res_tercero["% Dto Real"],
             bins=[-1, 6.0, 10.0, 14.0, 100.0],
@@ -2880,14 +2921,13 @@ elif cfg["tipo"] == "compras_acl":
         df_vista_tercero = res_tercero[
             [
                 "Tercero_Compra", "Tipo_Tercero", "Tramo Dto", "Albaranes", "Kg",
-                "Bruto", "Base", "Mozos", "% Mozos / Kg", "Dto", "% Dto Real",
+                "Bruto", "Base", "Neto", "Mozos", "% Mozos / Kg", "Dto", "% Dto Real",
                 "Porte", "% Porte / Kg", "Desv vs Obj (pp)", "Precio Medio (€/kg)",
             ]
         ].rename(columns={"Tercero_Compra": "Agricultor / Empresa", "Tipo_Tercero": "Tipo"})
 
         def _resaltar_porte(row):
-            tiene_porte = float(row["Porte"]) != 0.0
-            if tiene_porte:
+            if float(row["Porte"]) != 0.0:
                 return ["background-color: #fef3c7; color: #78350f; font-weight: 600;"] * len(row)
             return [""] * len(row)
 
@@ -2897,6 +2937,7 @@ elif cfg["tipo"] == "compras_acl":
                 "Kg": "{:,.0f}",
                 "Bruto": "{:,.2f} €",
                 "Base": "{:,.2f} €",
+                "Neto": "{:,.2f} €",
                 "Mozos": "{:,.2f} €",
                 "% Mozos / Kg": "{:.2f}%",
                 "Dto": "{:,.2f} €",
@@ -2906,8 +2947,16 @@ elif cfg["tipo"] == "compras_acl":
                 "Desv vs Obj (pp)": "{:+.2f} pp",
                 "Precio Medio (€/kg)": "{:,.3f} €/kg",
             }),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
+        )
+
+        st.download_button(
+            "Descargar resumen por tercero (CSV)",
+            data=df_vista_tercero.to_csv(index=False).encode("utf-8-sig"),
+            file_name="compras_acl_resumen_terceros.csv",
+            mime="text/csv",
+            key="dl_comp_terceros",
         )
 
         if HAS_PLOTLY:
@@ -2928,9 +2977,10 @@ elif cfg["tipo"] == "compras_acl":
 
     # Precios medios y % descuento por semana
     st.subheader("Evolución semanal: precios medios y % descuento")
-    if df["Semana_Calc"].notna().any():
-        df_s = df.dropna(subset=["Semana_Calc"]).copy()
-        df_s["Semana_int"] = df_s["Semana_Calc"].astype(int)
+    semanas_validas = pd.to_numeric(df["Semana_Calc"], errors="coerce")
+    if semanas_validas.notna().any():
+        df_s = df.loc[semanas_validas.notna()].copy()
+        df_s["Semana_int"] = semanas_validas.loc[semanas_validas.notna()].astype(int)
         res_sem = (
             df_s.groupby("Semana_int", as_index=False)
             .agg(
@@ -2943,9 +2993,11 @@ elif cfg["tipo"] == "compras_acl":
             )
             .sort_values("Semana_int")
         )
+        res_sem["Neto"] = res_sem["Base"] - res_sem["Dto"].abs() - res_sem["Porte"].abs()
         kg_s = res_sem["Kg"].where(res_sem["Kg"] > 0)
         res_sem["Precio Medio Bruto (€/kg)"] = (res_sem["Bruto"] / kg_s).fillna(0.0)
         res_sem["Precio Medio Base (€/kg)"] = (res_sem["Base"] / kg_s).fillna(0.0)
+        res_sem["Precio Medio Neto (€/kg)"] = (res_sem["Neto"] / kg_s).fillna(0.0)
         denom_s = res_sem["Bruto"].where(res_sem["Bruto"].abs() > 0, res_sem["Base"])
         res_sem["% Dto Semana"] = (res_sem["Dto"].abs() / denom_s.abs() * 100.0).where(denom_s.abs() > 0, 0.0)
 
@@ -2955,14 +3007,18 @@ elif cfg["tipo"] == "compras_acl":
                 fig_pm_s = px.line(
                     res_sem,
                     x="Semana_int",
-                    y=["Precio Medio Bruto (€/kg)", "Precio Medio Base (€/kg)"],
+                    y=["Precio Medio Bruto (€/kg)", "Precio Medio Base (€/kg)", "Precio Medio Neto (€/kg)"],
                     markers=True,
                     title="Precio medio semanal (€/kg)",
                     labels={"Semana_int": "Semana", "value": "€/kg"},
                 )
                 render_plotly_responsive(fig_pm_s, height=330, rotar_x=False)
             else:
-                st.line_chart(res_sem.set_index("Semana_int")[["Precio Medio Bruto (€/kg)", "Precio Medio Base (€/kg)"]])
+                st.line_chart(
+                    res_sem.set_index("Semana_int")[
+                        ["Precio Medio Bruto (€/kg)", "Precio Medio Base (€/kg)", "Precio Medio Neto (€/kg)"]
+                    ]
+                )
 
         with g2:
             if HAS_PLOTLY:
@@ -2984,14 +3040,16 @@ elif cfg["tipo"] == "compras_acl":
                 "Kg": "{:,.0f}",
                 "Bruto": "{:,.2f} €",
                 "Base": "{:,.2f} €",
+                "Neto": "{:,.2f} €",
                 "Mozos": "{:,.2f} €",
                 "Dto": "{:,.2f} €",
                 "Porte": "{:,.2f} €",
                 "Precio Medio Bruto (€/kg)": "{:,.3f} €/kg",
                 "Precio Medio Base (€/kg)": "{:,.3f} €/kg",
+                "Precio Medio Neto (€/kg)": "{:,.3f} €/kg",
                 "% Dto Semana": "{:.2f}%",
             }),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -3001,15 +3059,25 @@ elif cfg["tipo"] == "compras_acl":
             c for c in [
                 "Fecha_Compra", "Semana_Calc", "Tercero_Compra", "Tipo_Tercero", "Articulo_Compra",
                 "Kg_Compra", "Importe_Bruto", "Base_Imponible", "Mozos", "Dto_Importe",
-                "Porte_Agricultor", "Pct_Dto", "Precio_Bruto_Kg", "Precio_Base_Kg",
+                "Porte_Agricultor", "Pct_Dto", "Precio_Bruto_Kg", "Precio_Base_Kg", "Precio_Neto_Kg",
             ]
             if c in df.columns
         ]
         df_det_c = df[cols_c].copy()
         if busq_c:
-            mask_c = df_det_c.astype(str).apply(lambda col: col.str.contains(busq_c, case=False, na=False, regex=False)).any(axis=1)
+            mask_c = df_det_c.astype(str).apply(
+                lambda col: col.str.contains(busq_c, case=False, na=False, regex=False)
+            ).any(axis=1)
             df_det_c = df_det_c[mask_c]
-        st.dataframe(df_det_c, use_container_width=True, hide_index=True)
+        st.dataframe(df_det_c, width="stretch", hide_index=True)
+        st.download_button(
+            "Descargar detalle filtrado (CSV)",
+            data=df_det_c.to_csv(index=False).encode("utf-8-sig"),
+            file_name="compras_acl_detalle.csv",
+            mime="text/csv",
+            key="dl_comp_detalle",
+        )
+
 
 
 
