@@ -1039,7 +1039,7 @@ def limpiar_compras_acl(df_raw: pd.DataFrame) -> pd.DataFrame:
     else:
         df["Fecha_Compra"] = pd.NaT
 
-    col_sem = buscar_columna(df, ["Semana", "SEMANA", "Sem"])
+    col_sem = buscar_columna(df, ["Fecha_Semana", "Semana", "SEMANA", "Sem"])
     if col_sem:
         df["Semana_Calc"] = pd.to_numeric(df[col_sem], errors="coerce")
     elif df["Fecha_Compra"].notna().any():
@@ -1047,66 +1047,78 @@ def limpiar_compras_acl(df_raw: pd.DataFrame) -> pd.DataFrame:
     else:
         df["Semana_Calc"] = None
 
-    col_tercero = buscar_columna(df, ["Agricultor", "Proveedor", "NombreProveedor", "Nombre", "Cliente", "Empresa"])
+    col_tercero = buscar_columna(df, ["Proveedor", "Agricultor", "NombreProveedor", "Nombre", "Cliente", "Empresa"])
     if col_tercero:
         df["Tercero_Compra"] = df[col_tercero].astype(str).str.strip()
         df.loc[df["Tercero_Compra"].isin(["", "nan", "None", "NaT"]), "Tercero_Compra"] = None
     else:
         df["Tercero_Compra"] = None
 
-    col_tipo = buscar_columna(df, ["Tipo", "TipoTercero", "Categoria", "Segmento", "Origen"])
-    if col_tipo:
-        df["Tipo_Tercero"] = df[col_tipo].astype(str).str.strip().replace({"": "Sin clasificar", "nan": "Sin clasificar", "None": "Sin clasificar"})
-    else:
-        df["Tipo_Tercero"] = "Sin clasificar"
+    col_serie = buscar_columna(df, ["Serie", "SERIE"])
+    df["Tipo_Tercero"] = (
+        df[col_serie].astype(str).str.strip().replace({"": "Sin clasificar", "nan": "Sin clasificar", "None": "Sin clasificar"})
+        if col_serie
+        else "Sin clasificar"
+    )
 
-    col_art = buscar_columna(df, ["Articulo", "Artículo", "NombreArticulo", "Producto", "Familia", "Genero", "Género"])
+    col_art = buscar_columna(df, ["Serie/Número Documento", "Articulo", "Artículo", "Producto", "Familia"])
     if col_art:
         df["Articulo_Compra"] = df[col_art].astype(str).str.strip()
         df.loc[df["Articulo_Compra"].isin(["", "nan", "None", "NaT"]), "Articulo_Compra"] = None
     else:
         df["Articulo_Compra"] = None
 
-    col_kg = buscar_columna(
-        df,
-        [
-            "Peso Neto", "PesoNeto", "Peso_Neto", "Kg Netos", "Kg_Netos",
-            "Kg", "Kilos", "KilosTotales", "Kg_Vendidos", "Kg_Comprados", "Cantidad",
-        ],
-    )
-    if col_kg:
-        df["Kg_Compra"] = limpiar_numero_es(df[col_kg])
-    else:
-        df["Kg_Compra"] = 0.0
+    col_kg = buscar_columna(df, ["Peso Neto", "PesoNeto", "Kg", "Kilos", "Cantidad"])
+    df["Kg_Compra"] = limpiar_numero_es(df[col_kg]) if col_kg else 0.0
 
     mapeo_importes = {
-        "Importe_Bruto": ["Importe Bruto", "Importe_Bruto", "Bruto", "Imp_Bruto", "Venta"],
-        "Base_Imponible": ["Base Imponible", "Base_Imponible", "Base", "BaseImp", "Imp. Base", "Importe Base"],
-        "Mozos": ["Mozos", "Mozo", "Importe Mozos", "Imp_Mozos", "Almacén", "Almacen"],
-        "Dto_Importe": ["Dto", "DTO", "Descuento", "Importe Dto", "Imp_Dto", "Comision", "Comisión"],
-        "Porte_Agricultor": ["Porte Agricultor", "Porte_Agricultor", "Porte", "Portes", "Transporte"],
+        "Importe_Bruto": ["Importe Bruto", "Importe_Bruto", "Bruto"],
+        "Mozos": ["MOZOS", "Mozos", "Mozo"],
+        "Porte_Agricultor": ["PORTE AGR", "Porte Agricultor", "Porte", "Portes"],
+        "Dto_Importe": ["DTO", "Dto", "Descuento", "Comision", "Comisión"],
+        "Base_Imponible": ["Base Imponible", "Base_Imponible", "Base"],
     }
     for col_dest, candidatos in mapeo_importes.items():
         col_orig = buscar_columna(df, candidatos)
-        if col_orig:
-            df[col_dest] = limpiar_numero_es(df[col_orig])
-        else:
-            df[col_dest] = 0.0
+        df[col_dest] = limpiar_numero_es(df[col_orig]) if col_orig else 0.0
 
-    col_pct_dto = buscar_columna(df, ["% Dto", "% Descuento", "Pct_Dto", "Porcentaje_Dto", "Dto_Pct", "Comision_Pct"])
-    if col_pct_dto:
-        pct_raw = limpiar_numero_es(df[col_pct_dto])
-        df["Pct_Dto"] = pct_raw.where(pct_raw.abs() > 1.5, pct_raw * 100.0)
-    else:
-        denom = df["Importe_Bruto"].where(df["Importe_Bruto"].abs() > 0, df["Base_Imponible"])
-        df["Pct_Dto"] = ((df["Dto_Importe"].abs() / denom.abs()) * 100.0).where(denom.abs() > 0, 0.0)
+    # Si Base Imponible no viene informada en alguna fila, respaldo con la fórmula indicada
+    mask_sin_base = df["Base_Imponible"] == 0.0
+    if mask_sin_base.any():
+        df.loc[mask_sin_base, "Base_Imponible"] = (
+            df.loc[mask_sin_base, "Importe_Bruto"]
+            - df.loc[mask_sin_base, "Mozos"]
+            - df.loc[mask_sin_base, "Porte_Agricultor"]
+            - df.loc[mask_sin_base, "Dto_Importe"]
+        )
+
+    # Porcentajes de origen (en el Excel vienen en ratio decimal, p. ej. 0.008 -> 0.8%)
+    for dest, cands in [
+        ("Pct_Mozos_Excel", ["% mozos", "% Mozos"]),
+        ("Pct_Porte_Excel", ["% porte", "% Porte"]),
+        ("Pct_Dto_Excel", ["% descuento", "% Dto"]),
+    ]:
+        col_p = buscar_columna(df, cands)
+        if col_p:
+            raw_p = limpiar_numero_es(df[col_p])
+            df[dest] = raw_p.where(raw_p.abs() > 1.5, raw_p * 100.0)
+        else:
+            df[dest] = 0.0
+
+    denom = df["Importe_Bruto"].where(df["Importe_Bruto"].abs() > 0, df["Base_Imponible"])
+    df["Pct_Dto"] = ((df["Dto_Importe"].abs() / denom.abs()) * 100.0).where(denom.abs() > 0, 0.0)
 
     kg_safe = df["Kg_Compra"].where(df["Kg_Compra"] > 0)
     df["Precio_Bruto_Kg"] = (df["Importe_Bruto"] / kg_safe).fillna(0.0)
-    df["Precio_Base_Kg"] = (df["Base_Imponible"] / kg_safe).fillna(0.0)
-    df["Precio_Neto_Kg"] = ((df["Base_Imponible"] - df["Dto_Importe"].abs() - df["Porte_Agricultor"].abs()) / kg_safe).fillna(0.0)
+
+    col_pm = buscar_columna(df, ["Precio medio compra", "Precio medio", "Precio_Base_Kg"])
+    if col_pm:
+        df["Precio_Base_Kg"] = limpiar_numero_es(df[col_pm])
+    else:
+        df["Precio_Base_Kg"] = (df["Base_Imponible"] / kg_safe).fillna(0.0)
 
     return df
+
 
 
 def limpiar_muestreos(df_raw: pd.DataFrame) -> pd.DataFrame:
