@@ -2881,11 +2881,16 @@ elif cfg["tipo"] == "compras_acl":
         delta=f"{pct_dto_global - objetivo_dto:+.2f} pp vs {objetivo_dto:.1f}%",
     )
 
+    # <-- REEMPLAZA AQUÍ tus antiguas líneas k5, k6, k7, k8 -->
+    pct_mozos_kg = (abs(total_mozos) / total_kg_c * 100.0) if total_kg_c > 0 else 0.0
+    pct_porte_kg = (abs(total_porte) / total_kg_c * 100.0) if total_kg_c > 0 else 0.0
+
     k5, k6, k7, k8 = st.columns(4)
     k5.metric("Precio Medio Bruto", f"{precio_medio_bruto:,.3f} €/kg")
     k6.metric("Precio Medio Base", f"{precio_medio_base:,.3f} €/kg")
-    k7.metric("Total Mozos", f"{total_mozos:,.2f} €")
-    k8.metric("Total Porte Agricultor", f"{total_porte:,.2f} €")
+    k7.metric("Total Mozos", f"{total_mozos:,.2f} €", delta=f"{pct_mozos_kg:.2f}% sobre kg")
+    k8.metric("Total Porte Agricultor", f"{total_porte:,.2f} €", delta=f"{pct_porte_kg:.2f}% sobre kg")
+
 
     st.caption(f"Total Dto/Comisión: {total_dto:,.2f} €")
     st.divider()
