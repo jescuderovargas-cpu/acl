@@ -3010,9 +3010,8 @@ elif cfg["tipo"] == "compras_acl":
             mask_c = df_det_c.astype(str).apply(lambda col: col.str.contains(busq_c, case=False, na=False, regex=False)).any(axis=1)
             df_det_c = df_det_c[mask_c]
         st.dataframe(df_det_c, use_container_width=True, hide_index=True)
-```[cite: 6]
 
-Si necesitas el archivo completo (con el resto de vistas y el Kanban), dímelo y te lo indico o lo pego por tramos.
+
 
 
 
